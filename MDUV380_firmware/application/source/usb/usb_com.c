@@ -1730,6 +1730,21 @@ static void cpsHandleCommand(void)
 			hasToReply = true;
 			replyLength = 1;
 			break;
+		case 0x87: // SUB set Enhanced Privacy (RC4) key: [2]=keyId, [3..7]=5-byte key (persistent flash store)
+			// Same slot table and same flash-write constraint as 0x80 (see above).
+			TASK_UNLOCK_WRITE();
+			dmrAesStoreKeyEp(com_requestbuffer[2], (uint8_t *)&com_requestbuffer[3]);
+			TASK_LOCK_WRITE();
+			usbComSendBuf[0] = com_requestbuffer[0];
+			hasToReply = true;
+			replyLength = 1;
+			break;
+		case 0x8C: // SUB load Enhanced Privacy (RC4) key into RAM only (bench): [2]=keyId, [3..7]=5-byte key
+			dmrAesSetKeyRamEp(com_requestbuffer[2], (uint8_t *)&com_requestbuffer[3]);
+			usbComSendBuf[0] = com_requestbuffer[0];
+			hasToReply = true;
+			replyLength = 1;
+			break;
 		case 0x81: // SUB select TX key: [2]=keyId (0 = encrypted TX off) (persistent flash store)
 			TASK_UNLOCK_WRITE();
 			dmrAesSetTxKeyId(com_requestbuffer[2]);
