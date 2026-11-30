@@ -52,6 +52,7 @@ static const char *creditTexts[] =
 		"Dzmitry EW1ADG",
 #endif
 		"Jason VK7ZJA (SK)",
+		"yung-megafone",   // AES-256 / Enhanced Privacy fork
 #if defined(ENABLE_DUAL_SCREEN)
 		"Eren TA3BZC",   // dual screen / dual watch options
 #endif

@@ -33,6 +33,8 @@
 #include "user_interface/uiUtilities.h"
 #include "user_interface/uiLocalisation.h"
 #include "interfaces/gps.h"
+#include "crypto/dmr_aes.h"
+#include "crypto/dmr_ep.h"
 
 #if defined(CPU_MK22FN512VLL12)
 // On MK22, isnan macro has a bug, circumvent it
@@ -694,7 +696,7 @@ static void updateScreen(bool isFirstRun, bool allowedToSpeakUpdate)
 						}
 						else
 						{
-							snprintf(rightSideVar, SCREEN_LINE_BUFFER_SIZE, "Key %u", tmpChannel.encrypt);
+							snprintf(rightSideVar, SCREEN_LINE_BUFFER_SIZE, (dmr_aes_slot_alg(tmpChannel.encrypt) == DMR_EP_ALG_ID) ? "Key %u EP" : "Key %u", tmpChannel.encrypt);
 						}
 						break;
 					case CH_DETAILS_DMR_FORCE_DMO:
