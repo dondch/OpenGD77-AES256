@@ -6,6 +6,7 @@
  * application mirror DSD-FME (reference/dmr_pi.c, dmr_block.c). Self-contained; embedded-friendly.
  */
 #include "crypto/dmr_aes.h"
+#include "crypto/dmr_ep.h"
 #include <string.h>
 
 /* ===== AES-256 (encrypt only) =========================================== */
@@ -118,12 +119,29 @@ void dmr_lfsr128d(uint32_t mi, uint8_t iv_out[16], uint32_t *next_mi_out) {
 /* ===== key store ======================================================== */
 static uint8_t  s_keys[DMR_AES_MAX_KEYS][DMR_AES_KEY_BYTES] DMR_AES_CCM;
 static uint8_t  s_have[DMR_AES_MAX_KEYS] DMR_AES_CCM;
+/* Enhanced Privacy (RC4, 40-bit) keys: parallel store, same slot numbering. */
+static uint8_t  s_epKeys[DMR_AES_MAX_KEYS][DMR_EP_KEY_BYTES] DMR_AES_CCM;
+static uint8_t  s_haveEp[DMR_AES_MAX_KEYS] DMR_AES_CCM;
 
 int dmr_aes_set_key(uint8_t slot, const uint8_t key[DMR_AES_KEY_BYTES]) {
     if (slot >= DMR_AES_MAX_KEYS) return -1;
     memcpy(s_keys[slot], key, DMR_AES_KEY_BYTES); s_have[slot]=1; return 0;
 }
-void dmr_aes_clear_keys(void) { memset(s_keys,0,sizeof s_keys); memset(s_have,0,sizeof s_have); }
+int dmr_aes_set_key_ep(uint8_t slot, const uint8_t key5[DMR_EP_KEY_BYTES]) {
+    if (slot >= DMR_AES_MAX_KEYS) return -1;
+    memcpy(s_epKeys[slot], key5, DMR_EP_KEY_BYTES); s_haveEp[slot]=1; return 0;
+}
+void dmr_aes_clear_keys(void) {
+    memset(s_keys,0,sizeof s_keys); memset(s_have,0,sizeof s_have);
+    memset(s_epKeys,0,sizeof s_epKeys); memset(s_haveEp,0,sizeof s_haveEp);
+}
+uint8_t dmr_aes_slot_alg(uint8_t key_id) {
+    if ((key_id & 0xF0u) == 0xF0u) key_id &= 0x0Fu;
+    if (key_id >= DMR_AES_MAX_KEYS) return 0;
+    if (s_have[key_id])   return DMR_ALG_AES256;
+    if (s_haveEp[key_id]) return DMR_EP_ALG_ID;
+    return 0;
+}
 
 /* ===== PI header ======================================================== */
 int dmr_pi_parse(const uint8_t *p, size_t len, dmr_pi_t *o) {
@@ -134,12 +152,15 @@ int dmr_pi_parse(const uint8_t *p, size_t len, dmr_pi_t *o) {
      * group-voice LCs (FLCO byte[0]=0x00) also carry MFID 0x10 — accepting alg<0x26 made
      * those parse as bogus PIs. Only 0x24 (AES-128) / 0x25 (AES-256) are real here. */
     o->valid = (o->mfid==DMR_MFID_DMRA &&
-                (o->alg_id==DMR_ALG_AES128 || o->alg_id==DMR_ALG_AES256)) ? 1 : 0;
+                (o->alg_id==DMR_ALG_AES128 || o->alg_id==DMR_ALG_AES256 ||
+                 o->alg_id==DMR_EP_ALG_ID)) ? 1 : 0;   /* 0x21 = Enhanced Privacy (RC4) */
     return o->valid;
 }
 void dmr_pi_build(uint8_t alg_id, uint8_t key_id, uint32_t mi, uint8_t *o) {
     o[0]=alg_id; o[1]=DMR_MFID_DMRA;
-    o[2]=(key_id >= 1 && key_id <= 15)
+    /* The TYT AES scheme sends slots 1..15 as 0xF0|id. Motorola Enhanced Privacy (alg 0x21) sends
+     * the plain key id (a PI header seen from a Motorola reads "21 10 03 <MI4> ..."). */
+    o[2]=(alg_id != DMR_EP_ALG_ID && key_id >= 1 && key_id <= 15)
         ? (uint8_t)(0xF0u | key_id) : key_id;
     o[3]=(uint8_t)(mi>>24); o[4]=(uint8_t)(mi>>16);
     o[5]=(uint8_t)(mi>>8);  o[6]=(uint8_t)(mi>>0);
@@ -149,6 +170,14 @@ void dmr_pi_build(uint8_t alg_id, uint8_t key_id, uint32_t mi, uint8_t *o) {
 static int ctx_load_key(dmr_aes_ctx_t *c, uint8_t key_id) {
     if ((key_id & 0xF0u) == 0xF0u)
         key_id &= 0x0Fu;
+    if (c->alg_id == DMR_EP_ALG_ID) {
+        /* Enhanced Privacy: the key is the slot's 5-byte RC4 key, in c->key[0..4] (rest zero).
+         * A slot that holds an AES key does not match an EP call (and vice versa below). */
+        if (key_id < DMR_AES_MAX_KEYS && s_haveEp[key_id]) {
+            memcpy(c->key, s_epKeys[key_id], DMR_EP_KEY_BYTES); c->have_key=1; c->key_id=key_id; return 0;
+        }
+        c->have_key=0; return -1;
+    }
     if (key_id < DMR_AES_MAX_KEYS && s_have[key_id]) {
         memcpy(c->key, s_keys[key_id], DMR_AES_KEY_BYTES); c->have_key=1; c->key_id=key_id; return 0;
     }
@@ -443,7 +472,7 @@ int dmr_le_mi_decode(const uint8_t frag[7][3], uint32_t *mi_out) {
  * when bootstrapping a rapid call from the late-entry MI (which carries no key id). */
 int dmr_aes_first_keyid(void) {
     int i;
-    for (i = 0; i < DMR_AES_MAX_KEYS; i++) { if (s_have[i]) { return i; } }
+    for (i = 0; i < DMR_AES_MAX_KEYS; i++) { if (s_have[i] || s_haveEp[i]) { return i; } }
     return -1;
 }
 

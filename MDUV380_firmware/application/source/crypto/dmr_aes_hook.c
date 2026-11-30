@@ -1,5 +1,6 @@
 #include "crypto/dmr_aes_hook.h"
 #include "crypto/dmr_aes.h"
+#include "crypto/dmr_ep.h"
 #include "functions/codeplug.h"
 #include "hardware/SPI_Flash.h"
 #include <stddef.h>
@@ -41,6 +42,11 @@
 #define STOCK_KEY_KEY_OFF      36          /* wrapped 32-byte key */
 #define STOCK_KEY_TYPE_AES256  0x04
 #define STOCK_KEY_TYPE_AES256B 0x07        /* also AES-256 per the RE */
+/* Enhanced Privacy (RC4) entry type. PLACEHOLDER: this is OUR value, not (yet) the one the stock
+ * firmware uses for an RC4 key (that needs a flash dump of a stock-programmed RC4 slot). Only the
+ * fork reads it back, so any unused value works; change it here if/when stock's is known. The
+ * 5-byte key sits in bytes 0..4 of the 32-byte key field (rest zero) and is wrapped like AES. */
+#define STOCK_KEY_TYPE_EP_RC4  0x21
 #define STOCK_KEY_MIN_ID       1
 #define STOCK_KEY_MAX_ID       15          /* fork menu exposes keyId 1..15 */
 #define stockKeyEntryAddr(id)  (STOCK_KEY_TABLE_BASE + STOCK_KEY_ENTRY_LEN * (uint32_t)(id))
@@ -97,6 +103,26 @@ static uint32_t      s_txFrameCnt DMR_AES_CCM; /* free-running encoded voice fra
 static int           s_txIvReady DMR_AES_CCM;  /* 0 = generate IV from s_tx.mi on the next encoded frame */
 static uint32_t      s_txNextMi DMR_AES_CCM;   /* LFSR-advanced MI for the next TX superframe */
 static uint8_t       s_txFrag[7][3] DMR_AES_CCM; /* Late-Entry MI fragment nibbles for the call (vc 1..6, cw 0..2) */
+static uint8_t       s_rxEpKs[DMR_EP_SF_KS_BYTES] DMR_AES_CCM; /* Enhanced Privacy: RC4 keystream of the current RX superframe */
+static uint8_t       s_txEpKs[DMR_EP_SF_KS_BYTES] DMR_AES_CCM; /* Enhanced Privacy: RC4 keystream of the current TX superframe */
+
+/* Per-superframe RX setup for the active (or predicted) algorithm. Reads s_rx.mi (the MI of the
+ * superframe being ENTERED) and sets s_rxNextMi (the next superframe's MI, which the Late-Entry
+ * bits of the superframe being entered convey). AES: 128-bit LFSR + IV (as before). EP: the 32-bit
+ * LFSR and, when needKs, the superframe's RC4 keystream. needKs=0 is the idle predictor (no key
+ * engaged): the MI chain advances but no keystream is generated. */
+static void rxGenIv(uint8_t alg, int needKs)
+{
+    if (alg == DMR_EP_ALG_ID)
+    {
+        s_rxNextMi = dmr_ep_mi_next(s_rx.mi);
+        if (needKs && s_rx.have_key) { dmr_ep_superframe_keystream(s_rx.key, s_rx.mi, s_rxEpKs); }
+    }
+    else
+    {
+        dmr_lfsr128d(s_rx.mi, s_rx.iv, &s_rxNextMi);
+    }
+}
 
 #ifdef DMR_AES_DIAG_PATTERN
 /* ---- DIAGNOSTIC (compile-time): inject a known bit pattern as the voice params,
@@ -279,6 +305,8 @@ void dmrAesInit(void)
     s_txIvReady = 0;
     s_txNextMi = 0;
     memset(s_txFrag, 0, sizeof s_txFrag);
+    memset(s_rxEpKs, 0, sizeof s_rxEpKs);
+    memset(s_txEpKs, 0, sizeof s_txEpKs);
 #ifdef DMR_AES_DIAG_PATTERN
     s_diagCtr = 0;
 #endif
@@ -333,32 +361,40 @@ static void stockDefaultName(uint8_t keyId, uint8_t *name32)
     for (int i = 0; i < n; i++) { name32[i * 2] = (uint8_t)dec[i]; name32[i * 2 + 1] = 0; }
 }
 
-/* Read + unwrap one stock table entry into keyOut[32]. Returns 1 iff the slot holds
- * a present (non-blank) AES-256 key. Uses s_aesBlk as the entry scratch. */
+/* Read + unwrap one stock table entry into keyOut[32]. Returns 0 if the slot holds no present
+ * (non-blank) key, 1 for an AES-256 key, 2 for an Enhanced Privacy (RC4) key (5 bytes in
+ * keyOut[0..4]). Uses s_aesBlk as the entry scratch. */
+#define KEYKIND_NONE 0
+#define KEYKIND_AES  1
+#define KEYKIND_EP   2
 static int stockKeyRead(uint8_t keyId, uint8_t *keyOut)
 {
     uint8_t *e = s_aesBlk;
-    if (!SPI_Flash_read(stockKeyEntryAddr(keyId), e, STOCK_KEY_ENTRY_LEN)) { return 0; }
-    if ((e[STOCK_KEY_TYPE_OFF] != STOCK_KEY_TYPE_AES256) &&
-        (e[STOCK_KEY_TYPE_OFF] != STOCK_KEY_TYPE_AES256B)) { return 0; }
+    int kind;
+    if (!SPI_Flash_read(stockKeyEntryAddr(keyId), e, STOCK_KEY_ENTRY_LEN)) { return KEYKIND_NONE; }
+    if ((e[STOCK_KEY_TYPE_OFF] == STOCK_KEY_TYPE_AES256) ||
+        (e[STOCK_KEY_TYPE_OFF] == STOCK_KEY_TYPE_AES256B)) { kind = KEYKIND_AES; }
+    else if (e[STOCK_KEY_TYPE_OFF] == STOCK_KEY_TYPE_EP_RC4) { kind = KEYKIND_EP; }
+    else { return KEYKIND_NONE; }
     stockUnwrapKey(e + STOCK_KEY_KEY_OFF, keyOut);
-    return stockKeyIsPresent(keyOut);
+    return stockKeyIsPresent(keyOut) ? kind : KEYKIND_NONE;
 }
 
-/* Write one stock table entry: type = AES-256, name (preserved if the slot already
+/* Write one stock table entry: type (AES-256 or EP RC4), name (preserved if the slot already
  * had one, else default), the wrapped key, pad = 0. Returns 1 on success. */
-static int stockKeyWrite(uint8_t keyId, const uint8_t *key32)
+static int stockKeyWrite(uint8_t keyId, const uint8_t *key32, uint8_t type)
 {
     uint8_t *e = s_aesBlk;
     uint8_t  name[32];
     int      haveName;
     if (!SPI_Flash_read(stockKeyEntryAddr(keyId), e, STOCK_KEY_ENTRY_LEN)) { return 0; }
     haveName = ((e[STOCK_KEY_TYPE_OFF] == STOCK_KEY_TYPE_AES256) ||
-                (e[STOCK_KEY_TYPE_OFF] == STOCK_KEY_TYPE_AES256B)) &&
+                (e[STOCK_KEY_TYPE_OFF] == STOCK_KEY_TYPE_AES256B) ||
+                (e[STOCK_KEY_TYPE_OFF] == STOCK_KEY_TYPE_EP_RC4)) &&
                (e[STOCK_KEY_NAME_OFF] != 0x00) && (e[STOCK_KEY_NAME_OFF] != 0xFF);
     memcpy(name, e + STOCK_KEY_NAME_OFF, 32);
     memset(e, 0, STOCK_KEY_ENTRY_LEN);
-    e[STOCK_KEY_TYPE_OFF] = STOCK_KEY_TYPE_AES256;
+    e[STOCK_KEY_TYPE_OFF] = type;
     if (haveName) { memcpy(e + STOCK_KEY_NAME_OFF, name, 32); }
     else          { stockDefaultName(keyId, e + STOCK_KEY_NAME_OFF); }
     stockWrapKey(key32, e + STOCK_KEY_KEY_OFF);
@@ -370,6 +406,12 @@ static int stockKeyWrite(uint8_t keyId, const uint8_t *key32)
 void dmrAesSetKeyRam(uint8_t keyId, const uint8_t *key32)
 {
     dmr_aes_set_key(keyId, key32);
+    s_keysLoaded = 1;
+}
+
+void dmrAesSetKeyRamEp(uint8_t keyId, const uint8_t *key5)
+{
+    dmr_aes_set_key_ep(keyId, key5);
     s_keysLoaded = 1;
 }
 
@@ -391,7 +433,9 @@ void dmrAesLoadKeys(void)
     }
     for (uint8_t id = STOCK_KEY_MIN_ID; id <= STOCK_KEY_MAX_ID; id++)
     {
-        if (stockKeyRead(id, key)) { dmr_aes_set_key(id, key); }
+        int kind = stockKeyRead(id, key);
+        if (kind == KEYKIND_AES)     { dmr_aes_set_key(id, key); }
+        else if (kind == KEYKIND_EP) { dmr_aes_set_key_ep(id, key); }   /* key[0..4] */
     }
 }
 
@@ -418,7 +462,21 @@ int dmrAesSetTxKeyId(uint8_t keyId)
 int dmrAesStoreKey(uint8_t keyId, const uint8_t *key32)
 {
     if ((keyId < STOCK_KEY_MIN_ID) || (keyId > STOCK_KEY_MAX_ID)) { return 0; }
-    int ok = stockKeyWrite(keyId, key32);
+    int ok = stockKeyWrite(keyId, key32, STOCK_KEY_TYPE_AES256);
+    dmrAesLoadKeys();
+    return ok;
+}
+
+/* Store an Enhanced Privacy (RC4) key: the 5 key bytes zero-padded to the 32-byte key field,
+ * wrapped like an AES key, entry type STOCK_KEY_TYPE_EP_RC4. Overwrites whatever the slot held. */
+int dmrAesStoreKeyEp(uint8_t keyId, const uint8_t *key5)
+{
+    uint8_t key32[32];
+    if ((keyId < STOCK_KEY_MIN_ID) || (keyId > STOCK_KEY_MAX_ID)) { return 0; }
+    memset(key32, 0, sizeof key32);
+    memcpy(key32, key5, DMR_EP_KEY_BYTES);
+    int ok = stockKeyWrite(keyId, key32, STOCK_KEY_TYPE_EP_RC4);
+    memset(key32, 0, sizeof key32);
     dmrAesLoadKeys();
     return ok;
 }
@@ -449,7 +507,7 @@ int dmrAesEnsureCustomDataRegion(void)
 int dmrAesClearKey(uint8_t keyId)
 {
     if ((keyId < STOCK_KEY_MIN_ID) || (keyId > STOCK_KEY_MAX_ID)) { return 1; }
-    int ok = stockKeyWrite(keyId, s_stockBlankKey);
+    int ok = stockKeyWrite(keyId, s_stockBlankKey, STOCK_KEY_TYPE_AES256);
     dmrAesLoadKeys();
     return ok;
 }
@@ -583,7 +641,7 @@ void dmrAesRxBurst(int seq)
         /* First burst after a PI (re)seed: generate the IV for the CURRENT superframe from
          * s_rx.mi. Works whether we joined at burst A or mid-superframe (the absolute
          * seq-based offset below covers the partial superframe). */
-        dmr_lfsr128d(s_rx.mi, s_rx.iv, &s_rxNextMi);
+        rxGenIv(s_rx.alg_id, 1);
         s_rxPredReal = 1;
         s_rxIvReady = 1;
 #ifdef DMR_AES_DIAG_RX
@@ -636,9 +694,13 @@ void dmrAesRxBurst(int seq)
              * self-advancing the prediction, so a noisy call still locks. The key: the channel's
              * configured key, else the last call's keyId, else any loaded key (see below). */
             int act = 0;
+            uint8_t hint = dmrAesRxKeyHint();
             if (leok && (s_rxLcSeen ? s_rxLcPrivacy : (!diverge && s_rxPredReal)))
             {
                 dmr_pi_t p;
+                /* The late entry carries neither key id nor algorithm: the algorithm is the one
+                 * the key slot being tried holds (AES-256 or Enhanced Privacy RC4); an empty slot
+                 * is skipped. */
                 p.alg_id = DMR_ALG_AES256; p.mfid = DMR_MFID_DMRA;
                 p.mi = leMi; p.valid = 1;
                 /* The late entry carries no key id, and OFB gives no way to tell a wrong key
@@ -646,14 +708,21 @@ void dmrAesRxBurst(int seq)
                  * the key the current channel is configured with FIRST (issue #11: a channel
                  * on key 2 late-entered with key 1, the lowest slot, and stayed noise), then
                  * the key of the last PI-seeded call, then any loaded key. */
-                uint8_t hint = dmrAesRxKeyHint();
-                if ((hint != 0) && (hint < DMR_AES_MAX_KEYS)) { p.key_id = hint; act = (dmr_aes_rx_init(&s_rx, &p) == 0); }
-                if (!act) { p.key_id = s_rxKeyId; act = (dmr_aes_rx_init(&s_rx, &p) == 0); }   /* sets s_rx.mi = leMi + loads key */
-                if (!act) { int fk = dmr_aes_first_keyid(); if (fk >= 0) { p.key_id = (uint8_t)fk; act = (dmr_aes_rx_init(&s_rx, &p) == 0); } }
+                if ((hint != 0) && (hint < DMR_AES_MAX_KEYS)) { p.key_id = hint; p.alg_id = dmr_aes_slot_alg(hint); act = (p.alg_id != 0) && (dmr_aes_rx_init(&s_rx, &p) == 0); }
+                if (!act) { p.key_id = s_rxKeyId; p.alg_id = dmr_aes_slot_alg(s_rxKeyId); act = (p.alg_id != 0) && (dmr_aes_rx_init(&s_rx, &p) == 0); }   /* sets s_rx.mi = leMi + loads key */
+                if (!act) { int fk = dmr_aes_first_keyid(); if (fk >= 0) { p.key_id = (uint8_t)fk; p.alg_id = dmr_aes_slot_alg((uint8_t)fk); act = (p.alg_id != 0) && (dmr_aes_rx_init(&s_rx, &p) == 0); } }
                 if (act) { s_rxActive = 1; s_rxInitMi = leMi; s_rxKeyId = s_rx.key_id; s_rxPiSeeded = 0; }
             }
             if (!act) { s_rx.mi = mi; }   /* rx_init already set s_rx.mi = leMi when act; else keep predicting */
-            dmr_lfsr128d(s_rx.mi, s_rx.iv, &s_rxNextMi);  /* IV for the entering superframe (used once active) */
+            /* IV/keystream for the entering superframe (used once active). While idle, predict the MI
+             * chain with the algorithm of the channel's configured key, so an Enhanced Privacy
+             * channel can confirm a late entry against the EP LFSR rather than the AES one. */
+            {
+                uint8_t predAlg = DMR_ALG_AES256;
+                if (act) { predAlg = s_rx.alg_id; }
+                else if ((hint != 0) && (hint < DMR_AES_MAX_KEYS) && (dmr_aes_slot_alg(hint) == DMR_EP_ALG_ID)) { predAlg = DMR_EP_ALG_ID; }
+                rxGenIv(predAlg, act);
+            }
             s_rxPredReal = s_rxPredReal || leok;   /* when leok, s_rx.mi == leMi */
             s_rxIvReady = 1;
 #ifdef DMR_AES_DIAG_RX
@@ -670,7 +739,7 @@ void dmrAesRxBurst(int seq)
             int adopt = (diverge && !s_rxPiSeeded);
             if (adopt) { s_rxInitMi = leMi; }
             s_rx.mi = adopt ? leMi : s_rxNextMi;
-            dmr_lfsr128d(s_rx.mi, s_rx.iv, &s_rxNextMi);
+            rxGenIv(s_rx.alg_id, 1);
             s_rxPredReal = 1;
 #ifdef DMR_AES_DIAG_RX
             rxd_log(adopt ? 7 : 2, (uint8_t)((leok ? 0x01 : 0) | (diverge ? 0x08 : 0)), seq, s_rxLastSeq, s_rx.mi, leMi);
@@ -720,6 +789,12 @@ void dmrAesRxCodecFrame(uint16_t *b49, int idxInBurst)
      * inserted SILENCE_AUDIO frames get left alone?). Same tests, same order, as inside it. */
     s_rxdFrames[dmr_ambe_is_silence(b49) ? 0 : (dmr_ambe_is_ccr(b49) ? 1 : 2)]++;
 #endif
+    if (s_rx.alg_id == DMR_EP_ALG_ID)
+    {
+        /* Enhanced Privacy: frame index within the superframe = absolute bit offset / 56. */
+        dmr_ep_voice_frame(s_rxEpKs, (int)((s_rxBurstBase + (size_t)idxInBurst * 56) / 56), b49);
+        return;
+    }
     dmr_aes_voice_frame(&s_rx, b49, s_rxBurstBase + (size_t)idxInBurst * 56);
 }
 /* Call boundary (CRC-valid Terminator, or the next call's Voice LC Header). Also drop the
@@ -732,6 +807,7 @@ void dmrAesRxEnd(void)
     s_rxBurstEnc = 0;
     s_rxLastSeq = -1;
     memset(s_rxFrag, 0, sizeof s_rxFrag);
+    memset(s_rxEpKs, 0, sizeof s_rxEpKs);   /* don't leave a superframe of keystream behind */
     s_rxLcSeen = 0;      /* the next stream's LC decides for the next stream */
     s_rxLcPrivacy = 0;
     /* The PI the chip handed us during this stream is now stale (see dmrAesRxPI). Only the
@@ -755,7 +831,11 @@ void dmrAesTxStart(uint8_t keyId, uint32_t miSeed)
      * mode change, slot reset), and a stale s_txActive would otherwise make the next clear
      * call go out with the encryption LC flags, PI headers and an encrypted codec stream.
      * keyId 0 is the "off" sentinel everywhere, never a key slot, even if slot 0 holds a key. */
-    s_txActive = (keyId != 0) && (dmr_aes_tx_init(&s_tx, DMR_ALG_AES256, keyId, miSeed) == 0); /* sets s_tx.mi = miSeed */
+    /* The slot decides the algorithm: an AES key slot sends DMRA AES-256, an Enhanced Privacy key
+     * slot sends Motorola EP (RC4). An empty slot yields alg 0 -> clear TX, as before. */
+    uint8_t alg = (keyId != 0) ? dmr_aes_slot_alg(keyId) : 0;
+    s_txActive = (alg != 0) && (dmr_aes_tx_init(&s_tx, alg, keyId, miSeed) == 0); /* sets s_tx.mi = miSeed */
+    memset(s_txEpKs, 0, sizeof s_txEpKs);
     s_txOff = 0;
     s_txPiMi = miSeed;     /* the call's CONSTANT initial MI: advertised for late entry, advanced by RX */
     s_txFrameCnt = 0;
@@ -765,7 +845,7 @@ void dmrAesTxStart(uint8_t keyId, uint32_t miSeed)
 int dmrAesTxBuildPI(uint8_t *piOut7)   /* build PI header LC to emit at call start / late entry */
 {
     if (!s_txActive) { return 0; }
-    dmr_pi_build(DMR_ALG_AES256, s_tx.key_id, s_txPiMi, piOut7);
+    dmr_pi_build(s_tx.alg_id, s_tx.key_id, s_txPiMi, piOut7);   /* AES: 0xF0|id key; EP: plain key id */
     return 7;
 }
 /* Encrypt one encoded voice frame's 49 AMBE params in place, during codecEncodeBlock
@@ -777,6 +857,30 @@ int dmrAesTxBuildPI(uint8_t *piOut7)   /* build PI header LC to emit at call sta
 void dmrAesTxCodecFrame(uint16_t *b49)
 {
     if (!s_txActive) { return; }
+    if (s_tx.alg_id == DMR_EP_ALG_ID)
+    {
+        /* Motorola Enhanced Privacy: same superframe/late-entry structure as above, but the
+         * keystream is RC4(key||MI) per superframe, the MI advances by the 32-bit EP LFSR, and a
+         * clear AMBE silence frame stays clear (it only consumes its keystream slot) instead of
+         * being encrypted like the TYT AES path does. */
+        if (!s_txIvReady)
+        {
+            s_txNextMi = dmr_ep_mi_next(s_tx.mi);
+            dmr_ep_superframe_keystream(s_tx.key, s_tx.mi, s_txEpKs);
+            dmr_le_mi_build(s_txNextMi, s_txFrag);   /* convey the NEXT superframe's MI */
+            s_txIvReady = 1;
+        }
+        else if ((s_txFrameCnt % 18) == 0)
+        {
+            s_tx.mi = s_txNextMi;
+            s_txNextMi = dmr_ep_mi_next(s_tx.mi);
+            dmr_ep_superframe_keystream(s_tx.key, s_tx.mi, s_txEpKs);
+            dmr_le_mi_build(s_txNextMi, s_txFrag);
+        }
+        dmr_ep_voice_frame(s_txEpKs, (int)(s_txFrameCnt % 18), b49);
+        s_txFrameCnt++;
+        return;
+    }
     if (!s_txIvReady)
     {
         dmr_lfsr128d(s_tx.mi, s_tx.iv, &s_txNextMi);
@@ -832,6 +936,7 @@ void dmrAesTxEnd(void)
         s_rxStaleValid = 1;
     }
     s_txActive = 0;
+    memset(s_txEpKs, 0, sizeof s_txEpKs);   /* don't leave a superframe of keystream behind */
 }
 
 /* DMRA "Late Entry Single Block": the burst-F EMB that announces the encryption alg + key,
@@ -843,7 +948,8 @@ void dmrAesTxEnd(void)
 int dmrAesTxEmbSb(uint8_t out4[4])
 {
     if (!s_txActive) { return 0; }
-    uint8_t wireKeyId = (s_tx.key_id >= 1 && s_tx.key_id <= 15)
+    /* Alg field = low 3 bits of the alg id (AES-256 0x25 -> 5, EP 0x21 -> 1); EP carries the plain key id. */
+    uint8_t wireKeyId = (s_tx.alg_id != DMR_EP_ALG_ID && s_tx.key_id >= 1 && s_tx.key_id <= 15)
         ? (uint8_t)(0xF0u | s_tx.key_id) : s_tx.key_id;
     dmr_emb_sb_build(wireKeyId, (uint8_t)(s_tx.alg_id & 0x07), out4);
     return 1;
