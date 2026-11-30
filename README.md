@@ -74,8 +74,10 @@ upstream source files and copyright headers are preserved.
 
 OpenGD77 was conceived by Kai DG4KLU and developed by Roger Clark VK3KYY, latterly assisted by Daniel
 F1RMB, Alex DL4LEX, Colin G4EML and many others (lead developer / source gatekeeper: Roger VK3KYY) —
-see the upstream project for the full contributor list. This fork only adds the DMRA AES-256 layer on
-top of their work. The DMRA AES scheme reference implementation is
+see the upstream project for the full contributor list. On top of their work, this fork adds DMRA
+AES-256 and Motorola Enhanced Privacy (RC4) voice, plus optional ports of the TA2TWC screens
+(josephddt/OpenGD77-TA2TWC) and Eren TA3BZC's dual screen. Fork contributors include yung-megafone.
+The DMRA AES scheme reference implementation is
 [DSD-FME](https://github.com/lwvmobile/dsd-fme) by lwvmobile.
 
 User guide (general OpenGD77 operation): https://github.com/LibreDMR/OpenGD77_UserGuide
