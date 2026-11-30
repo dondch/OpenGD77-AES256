@@ -61,6 +61,14 @@ void dmr_aes_clear_keys(void);
 /* Lowest loaded key slot, or -1 if none (late-entry bootstrap key fallback). */
 int  dmr_aes_first_keyid(void);
 
+/* Enhanced Privacy (RC4) keys share the 1..15 slot numbering with the AES keys but live in a
+ * separate store: a slot holds an AES key OR an EP key, never both (the key table's type field
+ * decides). Cipher core: dmr_ep.h. */
+int  dmr_aes_set_key_ep(uint8_t slot, const uint8_t key5[5]);
+/* Algorithm class of the key loaded in a slot (a 0xF0|id wire id is accepted):
+ * DMR_ALG_AES256, DMR_EP_ALG_ID (0x21), or 0 if the slot is empty. */
+uint8_t dmr_aes_slot_alg(uint8_t key_id);
+
 /* ---- PI header ---------------------------------------------------------- */
 /* Parse a 12-byte (or longer) post-FEC PI byte buffer. Returns 1 if usable. */
 int  dmr_pi_parse(const uint8_t *pi_bytes, size_t len, dmr_pi_t *out);

@@ -7,6 +7,10 @@ void dmrAesInit(void);   /* zero AES state at boot (.ccmram is not startup-initi
 void dmrAesSetKeyRam(uint8_t keyId, const uint8_t *key32); /* RAM-only key load (bench) */
 void dmrAesLoadKeys(void);
 int  dmrAesStoreKey(uint8_t keyId, const uint8_t *key32);
+/* Motorola/DMRA Enhanced Privacy (RC4) keys: 5 bytes, same slot numbering as the AES keys and
+ * the same flash table (the entry's type field says which kind a slot holds). See dmr_ep.h. */
+void dmrAesSetKeyRamEp(uint8_t keyId, const uint8_t *key5); /* RAM-only key load (bench) */
+int  dmrAesStoreKeyEp(uint8_t keyId, const uint8_t *key5);  /* persistent; UI/main-loop context only */
 /* TX key selection: 0 = encrypted TX disabled, otherwise the keyId to transmit with. */
 uint8_t dmrAesTxKeyId(void);
 int     dmrAesSetTxKeyId(uint8_t keyId);
