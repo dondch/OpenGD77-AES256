@@ -421,8 +421,8 @@ int dmrAesSetTxKeyId(uint8_t keyId)
     }
     blk[5] = keyId;
     int ok = codeplugSetOpenGD77CustomData(CODEPLUG_CUSTOM_DATA_TYPE_AES_KEYS, blk, AESK_BLOCK_LEN) ? 1 : 0;
-    dmrAesLoadKeys();
-    return ok;
+    dmrAesLoadKeys();   /* reads the selector back from flash */
+    return ok && (s_txKeyId == keyId);
 }
 
 int dmrAesStoreKey(uint8_t keyId, const uint8_t *key32)
@@ -479,6 +479,31 @@ int dmrAesClearKey(uint8_t keyId)
 
 /* Bitmask of stored key ids (bit k set => keyId k has a key), for the menu's
  * set/empty display. Never returns key material. keyId 0 is the "off" sentinel. */
+/* Low 16 bits of the CRC-32 (zlib's) of a key. Bitwise: only the key check uses it. */
+static void keyCheck(const uint8_t *key, uint8_t out[3])
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    for (int i = 0; i < DMR_AES_KEY_BYTES; i++)
+    {
+        crc ^= key[i];
+        for (int b = 0; b < 8; b++) { crc = (crc >> 1) ^ ((crc & 1u) ? 0xEDB88320u : 0u); }
+    }
+    crc = ~crc;
+    out[0] = 1;
+    out[1] = (uint8_t)(crc >> 8);
+    out[2] = (uint8_t)crc;
+}
+
+void dmrAesKeyCheck(uint8_t keyId, uint8_t out[7])
+{
+    uint8_t key[DMR_AES_KEY_BYTES];
+    memset(out, 0, 7);
+    if ((keyId < STOCK_KEY_MIN_ID) || (keyId > STOCK_KEY_MAX_ID)) { return; }
+    if (stockKeyRead(keyId, key)) { keyCheck(key, out); }
+    memset(key, 0, sizeof key);
+    if (dmr_aes_key_ptr(keyId) != NULL) { keyCheck(dmr_aes_key_ptr(keyId), out + 3); }
+}
+
 uint16_t dmrAesGetKeyMask(void)
 {
     uint8_t  key[DMR_AES_KEY_BYTES];
@@ -765,6 +790,13 @@ void dmrAesRxEnd(void)
         s_rxStaleValid = 1;
         s_rxLastPiValid = 0;
     }
+}
+
+int dmrAesRxCallKey(void)
+{
+    if (s_rxActive) { return s_rx.key_id; }
+    if (!s_rxLcSeen) { return DMR_AES_RX_NO_CALL; }
+    return s_rxLcPrivacy ? DMR_AES_RX_KEY_UNKNOWN : 0;
 }
 
 /* ---- TX (mirror of RX: encrypt the 49 AMBE params at the codec layer) ---- */

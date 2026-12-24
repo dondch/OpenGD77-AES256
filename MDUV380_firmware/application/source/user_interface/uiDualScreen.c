@@ -546,7 +546,17 @@ static void drawRow(int line, int16_t y, bool active)
 
 	if (ch != NULL)
 	{
-		snprintf(mode, sizeof(mode), "%s", (digital ? "DMR" : "ANA"));
+		uint8_t aesKey = (digital ? HRC6000AesTxKeyIdForChannel(ch) : 0);
+
+		// The key this row transmits with. The header has the one of a call being received.
+		if (aesKey != 0)
+		{
+			snprintf(mode, sizeof(mode), "AES%u", (unsigned int)(aesKey & 0x0F));
+		}
+		else
+		{
+			snprintf(mode, sizeof(mode), "%s", (digital ? "DMR" : "ANA"));
+		}
 	}
 	else
 	{

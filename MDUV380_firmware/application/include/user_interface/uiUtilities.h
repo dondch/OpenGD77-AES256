@@ -215,6 +215,8 @@ void uiUtilityDrawRSSIBarGraph(void);
 bool uiUtilityDrawTelemetryRx(int16_t y, int16_t historyY, int16_t historyHeight);
 void uiUtilityDrawTelemetryTx(int txTimeSecs, bool showTxFrequency);
 void uiUtilityDrawTelemetryDmr(void);
+const char *uiUtilityAesKeyText(void);
+void uiUtilityAesKeyTick(void);
 bool uiUtilityHomeScreenIsActive(void);
 void uiUtilityHomeScreenDraw(int txTimeSecs, bool showCall, const char *zoneText);
 void uiUtilityHomeScreenDrawStatusBar(void);

@@ -324,7 +324,6 @@ static void hrc6000DataAckStart(const uint8_t *hdr12);
 #endif
 static uint32_t hrc6000AesRngSeed(void);
 static bool hrc6000SendAesPIHeader(void);
-static uint8_t hrc6000ResolveAesTxKeyId(void);
 static void hrc6000EncodeNextBlock(void);
 static bool hrc6000AesTxTailActive(void);
 #ifdef CPU_MK22FN512VLL12
@@ -1812,7 +1811,7 @@ void hrc6000TimeslotInterruptHandler(void)
 		case DMR_STATE_TX_START_1: // Start TX (second step)
 			LedWrite(LED_RED, 1); // for repeater wakeup
 			{
-				uint8_t aesTxKeyId = hrc6000ResolveAesTxKeyId(); // per-channel key, falling back to the global selector
+				uint8_t aesTxKeyId = HRC6000AesTxKeyIdForChannel(currentChannelData); // per-channel key, falling back to the global selector
 #if defined(ENABLE_DMR_DATA)
 				// A queued DATA call (encrypted SMS) carries its own ENC ext header + ECB blocks,
 				// so it must NOT start an encrypted VOICE call: the Voice-LC + AES PI headers that
@@ -2530,14 +2529,14 @@ static void hrc6000DataAckStart(const uint8_t *hdr12)
 // the encrypt byte (+ rxSignaling/artsInterval) to hold the per-channel DMR ID. If the
 // selected key slot has no key loaded the TX screen refuses the PTT (HRC6000AesTxKeyMissing).
 // Backward compatible: a channel with encrypt == 0 behaves exactly as the global selector.
-static uint8_t hrc6000ResolveAesTxKeyId(void)
+uint8_t HRC6000AesTxKeyIdForChannel(const CodeplugChannel_t *channel)
 {
 	uint8_t keyId = dmrAesTxKeyId(); // global default
 
-	if ((currentChannelData != NULL) &&
-		(codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_OPTIONAL_DMRID) == 0))
+	if ((channel != NULL) &&
+		(codeplugChannelGetFlag((CodeplugChannel_t *)channel, CHANNEL_FLAG_OPTIONAL_DMRID) == 0))
 	{
-		uint8_t chEnc = currentChannelData->encrypt;
+		uint8_t chEnc = channel->encrypt;
 
 		if (chEnc == 0xFF)
 		{
@@ -2557,7 +2556,7 @@ static uint8_t hrc6000ResolveAesTxKeyId(void)
 // the PTT on it, and DMR_STATE_TX_START_1 drops the call if the key goes away after that check.
 bool HRC6000AesTxKeyMissing(void)
 {
-	uint8_t keyId = hrc6000ResolveAesTxKeyId();
+	uint8_t keyId = HRC6000AesTxKeyIdForChannel(currentChannelData);
 
 	return ((keyId != 0) && (dmr_aes_key_ptr(keyId) == NULL));
 }
@@ -2568,7 +2567,7 @@ bool HRC6000AesTxKeyMissing(void)
 // noise for the whole call (issue #11). Called from the timeslot ISR: no SPI flash access here.
 uint8_t dmrAesRxKeyHint(void)
 {
-	return hrc6000ResolveAesTxKeyId();
+	return HRC6000AesTxKeyIdForChannel(currentChannelData);
 }
 
 // Seed the per-call Message Indicator from the STM32 on-chip TRNG (RNG @ 0x50060800).

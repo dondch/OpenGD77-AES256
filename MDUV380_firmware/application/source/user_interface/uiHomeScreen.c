@@ -111,6 +111,13 @@ static void drawStatusBar(const uiHomeScreenData_t *data)
 {
 	char buffer[SCREEN_LINE_BUFFER_SIZE];
 	const char *badge = (data->isTransmitting ? "TX" : (data->isScanning ? uiCustomStringGet(CUSTOM_STRING_SCAN) : (data->isDigital ? "DMR" : "FM")));
+
+	// The colour of the badge already tells a transmission: there is no room for "TX" and the key
+	if ((data->aesKeyText != NULL) && (data->isTransmitting || (data->isScanning == false)))
+	{
+		badge = data->aesKeyText;
+	}
+
 	int16_t badgeWidth = ((strlen(badge) * CHAR_WIDTH) + (BADGE_PADDING * 2));
 	bool hasClock = ((data->hours >= 0) && (data->minutes >= 0));
 	uint8_t batteryPercentage = ((data->batteryPercentage > 100) ? 100 : data->batteryPercentage);

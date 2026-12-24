@@ -694,7 +694,8 @@ static void updateScreen(bool isFirstRun, bool allowedToSpeakUpdate)
 						}
 						else
 						{
-							snprintf(rightSideVar, SCREEN_LINE_BUFFER_SIZE, "Key %u", tmpChannel.encrypt);
+							// As in the header. "Key 15" does not fit the line, which then read "Key 1".
+							snprintf(rightSideVar, SCREEN_LINE_BUFFER_SIZE, "A%u", tmpChannel.encrypt);
 						}
 						break;
 					case CH_DETAILS_DMR_FORCE_DMO:

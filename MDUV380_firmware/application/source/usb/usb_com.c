@@ -1771,6 +1771,16 @@ static void cpsHandleCommand(void)
 				replyLength = 1;
 			}
 			return; // bypass the trailing generic '-' reply
+		case 0x8D: // SUB key check: [2]=keyId -> [cmd, len_hi, len_lo, 7 bytes of dmrAesKeyCheck()]
+			TASK_UNLOCK_WRITE();   // flash read, like 0x83
+			dmrAesKeyCheck(com_requestbuffer[2], (uint8_t *)&usbComSendBuf[3]);
+			TASK_LOCK_WRITE();
+			usbComSendBuf[0] = com_requestbuffer[0];
+			usbComSendBuf[1] = 0;
+			usbComSendBuf[2] = 7;
+			hasToReply = true;
+			replyLength = 10;
+			return; // bypass the trailing generic '-' reply
 		case 0x86: // SUB load AES key into RAM only (bench): [2]=keyId, [3..34]=32-byte key
 			dmrAesSetKeyRam(com_requestbuffer[2], (uint8_t *)&com_requestbuffer[3]);
 			usbComSendBuf[0] = com_requestbuffer[0];

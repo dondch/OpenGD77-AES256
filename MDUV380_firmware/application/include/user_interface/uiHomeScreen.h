@@ -72,6 +72,7 @@ typedef struct
 	bool               isDigital;
 	bool               isTransmitting;
 	bool               isScanning;
+	const char        *aesKeyText;       // AES key in use, NULL when in clear (DMR)
 	uint8_t            timeSlot;         // 1 or 2 (DMR)
 	uint8_t            colourCode;       // DMR
 	bool               bandwidthIs25kHz; // FM

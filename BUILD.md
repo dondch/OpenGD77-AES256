@@ -294,10 +294,16 @@ python3 MDUV380_firmware/tools/aes_key_tool.py --key <64-hex-chars> --keyid 1 [-
 `aes_key_tool.py` asks the firmware to store the key (CPS command `0x80`), which writes it into the stock key
 table in SPI flash, so it persists across reboots and firmware flashes and a stock radio reads the same slot.
 `--tx-key N` selects which key id to transmit with (`0` = encrypted TX off). The tool exits with an error when
-the radio reports that nothing was stored. Keys can also be entered on the radio under Menu > AES Keys.
+the radio reports that nothing was stored. After a write it also asks for a check of the slot (command `0x8D`:
+16 bits of a CRC-32, never the key) and fails unless both the flash copy and the copy in use match the key sent.
+Keys can also be entered on the radio under Menu > AES Keys.
 
 A channel or TX selector that points at a key slot with no key loaded does not transmit: the PTT shows
 "No AES key" and an SMS send fails with "no key". It never falls back to clear.
+
+The header shows the key in use where it otherwise says `DMR`: `A1` to `A15` for the key slot, `A?` for a received
+call that is encrypted but cannot be decrypted, and `DMR` for clear voice. During a received call it is that call's
+key, otherwise the one the channel transmits with. The dual screen also shows each row's transmit key (`AES1`).
 
 The key table sits at SPI-flash `0xDA000`, inside OpenGD77's second DMR-ID storage area (`0xD8000` up). A
 DMR-ID database large enough to reach it overwrites the keys, so the firmware ends the database at the table;

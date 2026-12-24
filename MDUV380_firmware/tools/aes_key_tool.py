@@ -8,10 +8,13 @@ Requires this fork's firmware (AES is always built in). Needs pyserial (pip inst
   python3 aes_key_tool.py --key <64-hex-chars> [--keyid 1] [--port /dev/ttyACM0]
   python3 aes_key_tool.py --tx-key <id>      # select the key to transmit with (0 = enc TX off)
 
-NOTE: the exact CPS serial framing/ack is taken from the firmware source; validate against a
-real radio before relying on it. The radio enumerates as USB CDC VID:PID 1fc9:0094.
+After writing a key the tool asks the radio for a check of the slot (16 bits of a CRC-32 over the key,
+never the key itself) and compares it with the key sent, for both the flash copy, which survives a
+reboot, and the RAM copy, which is the one in use. The exit status is 0 only when both match.
+
+The radio enumerates as USB CDC VID:PID 1fc9:0094.
 """
-import argparse, sys, time
+import argparse, sys, time, zlib
 try:
     import serial
     from serial.tools import list_ports
@@ -24,6 +27,7 @@ SUB_SHOW_CPS = 0
 SUB_CLOSE    = 5
 SUB_SET_AES_KEY = 0x80   # added by this fork's firmware (cpsHandleCommand)
 SUB_SET_TX_KEY  = 0x81   # select active TX key id (0 = encrypted TX disabled)
+SUB_KEY_CHECK   = 0x8D   # check values of a slot
 
 def find_port():
     for p in list_ports.comports():
@@ -37,6 +41,17 @@ def send(ser, payload, read=64, wait=0.1):
     ser.flush()
     time.sleep(wait)
     return ser.read(read)
+
+def verify_key(ser, keyid, key):
+    """Compare what the radio holds in slot keyid with key. Returns the problem, or None when it matches."""
+    r = send(ser, bytes([CMD, SUB_KEY_CHECK, keyid]), read=10)
+    if len(r) < 10 or r[0] != CMD:
+        return "key %d written but NOT verified: this firmware has no key check, update it" % keyid
+    want = bytes([1]) + (zlib.crc32(key) & 0xFFFF).to_bytes(2, "big")
+    bad = [name for name, got in (("flash", r[3:6]), ("RAM", r[6:9])) if got != want]
+    if bad:
+        return "key %d does NOT match in %s: write it again" % (keyid, " and ".join(bad))
+    return None
 
 def main():
     ap = argparse.ArgumentParser()
@@ -73,6 +88,10 @@ def main():
             ack = send(ser, bytes([CMD, SUB_SET_AES_KEY, a.keyid]) + key, wait=0.5)  # set key
             if ack[:1] != bytes([CMD]):
                 failed.append("key %d NOT written (reply %s)" % (a.keyid, ack.hex() if ack else "none"))
+            else:
+                problem = verify_key(ser, a.keyid, key)
+                if problem:
+                    failed.append(problem)
         if a.txkey is not None:
             ack = send(ser, bytes([CMD, SUB_SET_TX_KEY, a.txkey]), wait=0.5)   # select TX key
             if ack[:1] != bytes([CMD]):
@@ -81,7 +100,7 @@ def main():
     if failed:
         sys.exit("FAILED: " + "; ".join(failed))
     if key is not None:
-        print("done. Key %d written; check Menu > AES Keys on the radio." % a.keyid)
+        print("done. Key %d written and verified (flash and RAM)." % a.keyid)
     if a.txkey is not None:
         print("done. TX key set to %d (%s)." % (a.txkey, "encrypted TX off" if a.txkey == 0 else "encrypted TX on"))
 

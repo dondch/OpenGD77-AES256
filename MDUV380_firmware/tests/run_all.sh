@@ -29,7 +29,9 @@ run test_prov_crypto  -DENABLE_REMOTE_PROVISION -Iapplication/include -Iapplicat
 run test_prov_rx      -DENABLE_DMR_DATA -DENABLE_REMOTE_PROVISION -Itests/stubs -Iapplication/include tests/test_prov_rx.c application/source/functions/dmr_prov.c application/source/functions/dmr_sms.c $HOOK $CRYPTO $CMAC
 run test_sms_rx_prov  -DENABLE_DMR_DATA -DENABLE_REMOTE_PROVISION -Itests/stubs -Iapplication/include tests/test_sms_rx.c tests/stubs/prov_stubs.c application/source/functions/dmr_sms.c application/source/functions/dmr_prov.c $HOOK $CRYPTO $CMAC
 run test_key_reload   -Itests/stubs -Iapplication/include tests/test_key_reload.c $HOOK $CRYPTO
-if python3 tests/test_prov_record.py > "$OUT/test_prov_record.log" 2>&1; then echo "PASS test_prov_record"
-else echo "FAIL test_prov_record"; cat "$OUT/test_prov_record.log"; fails=$((fails + 1)); fi
+for t in test_prov_record test_key_tool; do
+    if python3 tests/$t.py > "$OUT/$t.log" 2>&1; then echo "PASS $t"
+    else echo "FAIL $t"; cat "$OUT/$t.log"; fails=$((fails + 1)); fi
+done
 echo "$fails failing test program(s)"
 exit $fails

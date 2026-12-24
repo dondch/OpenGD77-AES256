@@ -18,6 +18,10 @@ int     dmrAesSetTxKeyId(uint8_t keyId);
 int      dmrAesEnsureCustomDataRegion(void); /* write the "OpenGD77" magic on a blank custom-data region */
 int      dmrAesClearKey(uint8_t keyId);      /* clear the stored key for keyId */
 void dmrAesEraseCustomSectorKeepTxKey(void); /* erase the first custom-data sector but keep the TX selector */
+/* Check values of slot keyId, never key bytes: [0]=1 when flash holds a key, [1..2]=its CRC-32 low
+ * 16 bits (big-endian), [3..5]=the same for the RAM copy in use, [6]=0. The reply of CPS 0x8D, in
+ * the format OpenTYT's tools read. */
+void     dmrAesKeyCheck(uint8_t keyId, uint8_t out[7]);
 uint16_t dmrAesGetKeyMask(void);             /* bit k set => keyId k (1..15) has a stored key */
 /* RX. Decryption is applied in the codec at the 49-bit decoded-AMBE layer
  * (dmrAesRxCodecFrame), NOT on the 27 raw FEC octets. The HR-C6000 ISR calls
@@ -31,6 +35,9 @@ uint8_t dmrAesRxKeyHint(void);  /* key id to try first on a late-entry bootstrap
                                  * default in the hook returns 0 */
 void dmrAesRxCodecFrame(uint16_t *b49, int idxInBurst); /* per decoded AMBE frame (idx 0..2) */
 void dmrAesRxEnd(void);
+#define DMR_AES_RX_NO_CALL     (-1)   /* no voice LC or key yet: nothing known about a call */
+#define DMR_AES_RX_KEY_UNKNOWN 0xFF   /* the call is encrypted and we are not decrypting it */
+int  dmrAesRxCallKey(void);   /* 0 = clear call, 1..15 = key slot decrypting it, or one of the above */
 /* TX */
 void dmrAesTxStart(uint8_t keyId, uint32_t miSeed);
 int  dmrAesTxBuildPI(uint8_t *piOut7);

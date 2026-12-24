@@ -2157,6 +2157,7 @@ void uiUtilityRenderHeader(bool isVFODualWatchScanning, bool isVFOSweepScanning,
 				{
 					if (scanIsActive ? scanBlinkPhase == false : true)
 					{
+						const char *aesKeyText = uiUtilityAesKeyText();
 						bool isInverted = isVFODualWatchScanning ? false : ((scanIsActive ? scanBlinkPhase : false) ^ (nonVolatileSettings.dmrDestinationFilter > DMR_DESTINATION_FILTER_NONE));
 
 						if (uiDataGlobal.talkaround)
@@ -2165,7 +2166,7 @@ void uiUtilityRenderHeader(bool isVFODualWatchScanning, bool isVFOSweepScanning,
 							displayFillRect(1, 1, (3 * 6), 8 + 1, false);
 						}
 
-						displayPrintCore(MODE_TEXT_X_OFFSET, DISPLAY_Y_POS_HEADER, (isVFODualWatchScanning ? "[DW]" : "DMR"), ((nonVolatileSettings.hotspotType != HOTSPOT_TYPE_OFF) ? FONT_SIZE_1_BOLD : FONT_SIZE_1), TEXT_ALIGN_LEFT, isInverted);
+						displayPrintCore(MODE_TEXT_X_OFFSET, DISPLAY_Y_POS_HEADER, (isVFODualWatchScanning ? "[DW]" : ((aesKeyText != NULL) ? aesKeyText : "DMR")), ((nonVolatileSettings.hotspotType != HOTSPOT_TYPE_OFF) ? FONT_SIZE_1_BOLD : FONT_SIZE_1), TEXT_ALIGN_LEFT, isInverted);
 
 						if (audioIsMuted)
 						{
@@ -2348,6 +2349,61 @@ void uiUtilityRenderHeader(bool isVFODualWatchScanning, bool isVFOSweepScanning,
 #endif
 
 	displayThemeResetToDefault();
+}
+
+// The key of the DMR call being received, else the one the next call on this channel is sent with.
+// 0 = clear, DMR_AES_RX_KEY_UNKNOWN = an encrypted call that can't be decrypted.
+static int aesKeyInUse(void)
+{
+	if (trxGetMode() != RADIO_MODE_DIGITAL)
+	{
+		return 0;
+	}
+
+	if ((isTransmittingIgnoringAPRSBeaconing() == false) && (slotState != DMR_STATE_IDLE) && (HRC6000GetReceivedTgOrPcId() != 0))
+	{
+		int key = dmrAesRxCallKey();
+
+		if (key != DMR_AES_RX_NO_CALL)
+		{
+			return key;
+		}
+	}
+
+	return HRC6000AesTxKeyIdForChannel(currentChannelData);
+}
+
+// What the headers display instead of "DMR": "A1".."A15", or "A?". NULL when the voice is in clear.
+const char *uiUtilityAesKeyText(void)
+{
+	static char text[8];
+	int key = aesKeyInUse();
+
+	if (key == 0)
+	{
+		return NULL;
+	}
+
+	if (key == DMR_AES_RX_KEY_UNKNOWN)
+	{
+		return "A?";
+	}
+
+	snprintf(text, sizeof(text), "A%u", (unsigned int)(key & 0x0F));
+	return text;
+}
+
+// The key of a call is known a moment after the call is displayed: redraw the header when it changes.
+void uiUtilityAesKeyTick(void)
+{
+	static int lastKey = 0;
+	int key = aesKeyInUse();
+
+	if (key != lastKey)
+	{
+		lastKey = key;
+		headerRowIsDirty = true;
+	}
 }
 
 void uiUtilityRedrawHeaderOnly(bool isVFODualWatchScanning, bool isVFOSweepScanning, bool forceBatteryDisplay)
@@ -2612,6 +2668,7 @@ static void homeScreenBuildData(uiHomeScreenData_t *data, homeScreenTexts_t *tex
 	data->isDigital = (trxGetMode() == RADIO_MODE_DIGITAL);
 	data->isTransmitting = isTransmittingIgnoringAPRSBeaconing();
 	data->isScanning = (uiDataGlobal.Scan.active && (uiDataGlobal.Scan.state != SCAN_STATE_PAUSED));
+	data->aesKeyText = uiUtilityAesKeyText();
 	data->timeSlot = (uint8_t)(trxGetDMRTimeSlot() + 1);
 	data->colourCode = trxGetDMRColourCode();
 	data->bandwidthIs25kHz = trxGetBandwidthIs25kHz();

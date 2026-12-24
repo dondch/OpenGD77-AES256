@@ -1491,6 +1491,8 @@ void applicationMainTask(void)
 #endif
 #endif
 
+		uiUtilityAesKeyTick();
+
 		if (settingsIsOptionBitSet(BIT_DISPLAY_TIME_IN_HEADER))
 		{
 			if (ticksTimerHasExpired(&updateClockTimer))
