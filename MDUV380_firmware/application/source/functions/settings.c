@@ -35,6 +35,7 @@
 #include "user_interface/uiLocalisation.h"
 #include "functions/ticks.h"
 #include "functions/rxPowerSaving.h"
+#include "crypto/dmr_aes_hook.h"
 #if defined(ENABLE_SPECTRUM)
 #include "functions/spectrum.h"   /* spectrumScanAnalogDwellMs (split-dwell experiment) */
 #endif
@@ -471,7 +472,7 @@ void enableVoicePromptsIfLoaded(bool enableFullPrompts)
 void settingsEraseCustomContent(void)
 {
 	//Erase OpenGD77 custom content
-	SPI_Flash_eraseSector(FLASH_ADDRESS_OFFSET + 0);// The first sector (4k) contains the OpenGD77 custom codeplug content e.g. Boot melody and boot image.
+	dmrAesEraseCustomSectorKeepTxKey();// The first sector (4k) contains the OpenGD77 custom codeplug content e.g. Boot melody and boot image.
 }
 
 // --- Helpers ---

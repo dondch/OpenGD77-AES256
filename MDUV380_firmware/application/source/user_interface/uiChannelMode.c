@@ -2552,6 +2552,14 @@ static void handleQuickMenuEvent(uiEvent_t *ev)
 					int8_t currentTS = trxGetDMRTimeSlot();
 
 					memcpy(&settingsVFOChannel[nonVolatileSettings.currentVFONumber].rxFreq, &currentChannelData->rxFreq, CODEPLUG_CHANNEL_DATA_STRUCT_SIZE - 16);// Don't copy the name of channel, which are in the first 16 bytes
+
+					// A channel's "always clear" setting belongs to that channel: the VFO follows the global
+					// TX key instead. A key slot is kept, so an encrypted channel stays encrypted.
+					if ((codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_OPTIONAL_DMRID) == 0) && (currentChannelData->encrypt == 0xFF))
+					{
+						settingsVFOChannel[nonVolatileSettings.currentVFONumber].encrypt = 0;
+					}
+
 					settingsVFOChannel[nonVolatileSettings.currentVFONumber].rxTone = currentChannelData->rxTone;
 					settingsVFOChannel[nonVolatileSettings.currentVFONumber].txTone = currentChannelData->txTone;
 

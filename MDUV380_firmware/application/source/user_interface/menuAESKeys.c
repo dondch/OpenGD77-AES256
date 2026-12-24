@@ -22,6 +22,7 @@
 #include "user_interface/uiUtilities.h"
 #include "functions/codeplug.h"
 #include "functions/settings.h"
+#include "functions/sound.h"
 #include "crypto/dmr_aes.h"
 #include "crypto/dmr_aes_hook.h"
 #include <string.h>
@@ -48,8 +49,7 @@ enum
 static struct
 {
 	uint16_t keyMask;     // bit k set => keyId k (1..15) has a stored key
-	uint8_t  txKeyId;     // working copy of the global TX selector (0 = off)
-	bool     dirtyTx;     // global TX selector changed (persist on exit)
+	uint8_t  txKeyId;     // the global TX selector in use (0 = off)
 	bool     editing;     // hex editor active
 	uint8_t  editKeyId;   // key id being edited (1..15)
 	int16_t  editPos;     // cursor nibble 0..63
@@ -69,22 +69,11 @@ static char hexChar(uint8_t nibble)
 	return (nibble < 10) ? (char)('0' + nibble) : (char)('A' + nibble - 10);
 }
 
-static void applyChanges(void)
-{
-	if (s_aes.dirtyTx)
-	{
-		dmrAesEnsureCustomDataRegion();
-		dmrAesSetTxKeyId(s_aes.txKeyId);
-		s_aes.dirtyTx = false;
-	}
-}
-
 menuStatus_t menuAESKeys(uiEvent_t *ev, bool isFirstRun)
 {
 	if (isFirstRun)
 	{
 		s_aes.editing  = false;
-		s_aes.dirtyTx  = false;
 		s_aes.editPos  = 0;
 		s_aes.editKeyId = 0;
 		memset(s_aes.nib, 0, sizeof s_aes.nib);
@@ -175,8 +164,13 @@ static void changeSetting(int idx, int dir)
 		if (v > 15) { v = 15; }
 		if ((uint8_t)v != s_aes.txKeyId)
 		{
-			s_aes.txKeyId = (uint8_t)v;
-			s_aes.dirtyTx = true;
+			// Stored at once: PTT works from this screen, so a selection that waited for the exit
+			// would show one key while the call went out with another, or in clear.
+			if ((dmrAesEnsureCustomDataRegion() == 0) || (dmrAesSetTxKeyId((uint8_t)v) == 0))
+			{
+				soundSetMelody(MELODY_ERROR_BEEP);
+			}
+			s_aes.txKeyId = dmrAesTxKeyId(); // what is really in use, also after a failed save
 		}
 	}
 }
@@ -204,7 +198,6 @@ static void handleEvent(uiEvent_t *ev, menuStatus_t *exitCode)
 	}
 	if (KEYCHECK_SHORTUP(ev->keys, KEY_RED))
 	{
-		applyChanges();
 		menuSystemPopPreviousMenu();
 		return;
 	}
@@ -239,7 +232,6 @@ static void handleEvent(uiEvent_t *ev, menuStatus_t *exitCode)
 	{
 		if (KEYCHECK_SHORTUP(ev->keys, KEY_GREEN))
 		{
-			applyChanges();
 			menuSystemPopPreviousMenu();
 			return;
 		}

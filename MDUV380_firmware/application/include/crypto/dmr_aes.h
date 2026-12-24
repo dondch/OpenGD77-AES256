@@ -57,6 +57,7 @@ typedef struct {
 /* ---- key store ---------------------------------------------------------- */
 /* Load a 32-byte key into a slot (0..DMR_AES_MAX_KEYS-1). Returns 0 on success. */
 int  dmr_aes_set_key(uint8_t slot, const uint8_t key[DMR_AES_KEY_BYTES]);
+void dmr_aes_clear_key(uint8_t slot);
 void dmr_aes_clear_keys(void);
 /* Lowest loaded key slot, or -1 if none (late-entry bootstrap key fallback). */
 int  dmr_aes_first_keyid(void);

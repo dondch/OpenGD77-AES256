@@ -123,6 +123,10 @@ int dmr_aes_set_key(uint8_t slot, const uint8_t key[DMR_AES_KEY_BYTES]) {
     if (slot >= DMR_AES_MAX_KEYS) return -1;
     memcpy(s_keys[slot], key, DMR_AES_KEY_BYTES); s_have[slot]=1; return 0;
 }
+void dmr_aes_clear_key(uint8_t slot) {
+    if (slot >= DMR_AES_MAX_KEYS) return;
+    s_have[slot]=0; memset(s_keys[slot],0,DMR_AES_KEY_BYTES);
+}
 void dmr_aes_clear_keys(void) { memset(s_keys,0,sizeof s_keys); memset(s_have,0,sizeof s_have); }
 
 /* ===== PI header ======================================================== */

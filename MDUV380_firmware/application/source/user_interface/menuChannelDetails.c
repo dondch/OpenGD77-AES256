@@ -680,7 +680,7 @@ static void updateScreen(bool isFirstRun, bool allowedToSpeakUpdate)
 						break;
 					case CH_DETAILS_ENCRYPT:
 						leftSide = currentLanguage->encrypt_tx;
-						if (rootMenuIsVFO || (tmpChannel.chMode == RADIO_MODE_ANALOG) || (codeplugChannelGetFlag(&tmpChannel, CHANNEL_FLAG_OPTIONAL_DMRID) != 0))
+						if ((tmpChannel.chMode == RADIO_MODE_ANALOG) || (codeplugChannelGetFlag(&tmpChannel, CHANNEL_FLAG_OPTIONAL_DMRID) != 0))
 						{
 							rightSideConst = currentLanguage->n_a;
 						}
@@ -1379,7 +1379,7 @@ static void handleEvent(uiEvent_t *ev)
 					}
 					break;
 				case CH_DETAILS_ENCRYPT:
-					if ((rootMenuIsVFO == false) && (tmpChannel.chMode == RADIO_MODE_DIGITAL) && (codeplugChannelGetFlag(&tmpChannel, CHANNEL_FLAG_OPTIONAL_DMRID) == 0))
+					if ((tmpChannel.chMode == RADIO_MODE_DIGITAL) && (codeplugChannelGetFlag(&tmpChannel, CHANNEL_FLAG_OPTIONAL_DMRID) == 0))
 					{
 						int eidx = (tmpChannel.encrypt == 0) ? 0 : ((tmpChannel.encrypt == 0xFF) ? 16 : tmpChannel.encrypt);
 						if (eidx < 16) { eidx++; }
@@ -1640,7 +1640,7 @@ static void handleEvent(uiEvent_t *ev)
 					}
 					break;
 				case CH_DETAILS_ENCRYPT:
-					if ((rootMenuIsVFO == false) && (tmpChannel.chMode == RADIO_MODE_DIGITAL) && (codeplugChannelGetFlag(&tmpChannel, CHANNEL_FLAG_OPTIONAL_DMRID) == 0))
+					if ((tmpChannel.chMode == RADIO_MODE_DIGITAL) && (codeplugChannelGetFlag(&tmpChannel, CHANNEL_FLAG_OPTIONAL_DMRID) == 0))
 					{
 						int eidx = (tmpChannel.encrypt == 0) ? 0 : ((tmpChannel.encrypt == 0xFF) ? 16 : tmpChannel.encrypt);
 						if (eidx > 0) { eidx--; }

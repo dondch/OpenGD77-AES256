@@ -197,6 +197,10 @@ enum RXSyncClass { SYNC_CLASS_HEADER = 0, SYNC_CLASS_VOICE = 1, SYNC_CLASS_DATA 
 enum RXSyncType { MS_SYNC = 0, BS_SYNC = 1, TDMA1_SYNC = 2, TDMA2_SYNC = 3 };
 
 
+#if defined(ENABLE_DMR_DATA)
+static volatile bool dataCallDrained = false; // the data call on air has sent its last burst: end it, whatever PTT does
+#endif
+
 static volatile uint8_t reg_0x51;
 static volatile uint8_t reg_0x5F;
 static volatile uint8_t reg_0x82;
@@ -1827,8 +1831,17 @@ void hrc6000TimeslotInterruptHandler(void)
 				// timeout, mode change, slot reset). Otherwise that stale state would put the
 				// encryption LC flags, PI headers and an encrypted codec stream on a clear call.
 				dmrAesTxStart(aesTxKeyId, (aesTxKeyId != 0) ? hrc6000AesRngSeed() : 0); // begin encrypted call (fresh MI), or clear
+
+				// The key went away after the TX screen checked it (deleted over USB while a
+				// repeater was waking up): end the call after its headers, before any voice.
+				if ((aesTxKeyId != 0) && (dmrAesTxActive() == false))
+				{
+					trxTransmissionEnabled = false;
+					hrc.transmissionEnabled = false;
+				}
 			}
 #if defined(ENABLE_DMR_DATA)
+			dataCallDrained = false;
 			if (dmrDataTxActive())
 			{
 				SPI0WritePageRegByte(0x04, 0x41, 0x80);    // Transmit during next Timeslot
@@ -1924,7 +1937,14 @@ void hrc6000TimeslotInterruptHandler(void)
 
 		case DMR_STATE_TX_1: // Ongoing TX (inactive timeslot)
 			SPI0WritePageRegByte(0x04, 0x41, 0x00);
-			if ((hrc.transmissionEnabled == false) && (hrc.txSequence == 0))
+			if (((hrc.transmissionEnabled == false) && (hrc.txSequence == 0))
+#if defined(ENABLE_DMR_DATA)
+					// A PTT pressed right after the last data burst sets transmissionEnabled again. The
+					// data call was started in clear, so voice must not continue it: end it, and
+					// the PTT then keys a call of its own with the channel's key.
+					|| dataCallDrained
+#endif
+			)
 			{
 				slotState = DMR_STATE_TX_END_1;        // only exit here to ensure staying in the correct timeslot
 			}
@@ -1956,6 +1976,7 @@ void hrc6000TimeslotInterruptHandler(void)
 				{
 					dmrDataTxEnd();                            // clears trxTransmissionEnabled
 					hrc.transmissionEnabled = false;          // -> next TX_1 exits to TX_END
+					dataCallDrained = true;
 					if (currentRadioDevice->trxDMRModeTx == DMR_MODE_DMO)
 					{
 						// The last block has just gone out. A confirmed-delivery receiver answers
@@ -2533,7 +2554,7 @@ static uint8_t hrc6000ResolveAesTxKeyId(void)
 }
 
 // True when the channel being keyed selects an AES key that is not loaded. The TX screen refuses
-// the PTT on it; dmrAesTxStart()'s clear fallback remains only for paths that cannot refuse.
+// the PTT on it, and DMR_STATE_TX_START_1 drops the call if the key goes away after that check.
 bool HRC6000AesTxKeyMissing(void)
 {
 	uint8_t keyId = hrc6000ResolveAesTxKeyId();

@@ -61,15 +61,15 @@ def channel_record(name, rx_hz, tx_hz, mode="digital", color_code=1, timeslot=1,
     r[25] = power & 0xFF                            # libreDMR_Power (0 = master)
     r[27] = tot & 0xFF
     struct.pack_into("<HH", r, 32, css_encode(rx_tone), css_encode(tx_tone))
-    r[40] = 0                                       # rxSignaling (repurposed)
-    r[42] = encrypt & 0xFF                          # per-channel AES key slot (0 = inherit, 0xFF = clear)
-    r[44] = rx_group & 0xFF
-    r[45] = color_code & 0x0F                       # txColor
-    struct.pack_into("<H", r, 47, contact & 0xFFFF)
-    r[49] = 0                                       # flag1
-    r[50] = 0x40 if timeslot == 2 else 0x00         # flag2: 0x40 = TS2
-    r[51] = 0x00                                    # flag3
-    r[52] = (0x02 if bandwidth_25k else 0) | (0x04 if rx_only else 0)   # flag4
+    # 39..40: rxSignaling, artsInterval (hold the optional DMR ID with 41; unused here)
+    r[41] = encrypt & 0xFF                          # per-channel AES key slot (0 = inherit, 0xFF = clear)
+    r[43] = rx_group & 0xFF
+    r[44] = color_code & 0x0F                       # txColor
+    struct.pack_into("<H", r, 46, contact & 0xFFFF)
+    r[48] = 0                                       # flag1
+    r[49] = 0x40 if timeslot == 2 else 0x00         # flag2: 0x40 = TS2
+    r[50] = 0x00                                    # flag3
+    r[51] = (0x02 if bandwidth_25k else 0) | (0x04 if rx_only else 0)   # flag4
     r[55] = squelch & 0xFF
     return bytes(r)
 
@@ -220,7 +220,7 @@ def describe_body(body):
         rx, tx = struct.unpack("<II", rec[16:24])
         return "%s idx %d name %r rx %s tx %s mode %s cc %d ts %d contact %d" % (
             name, idx, rec[:16].rstrip(b"\xff").decode("ascii", "replace"), "%08x" % rx, "%08x" % tx,
-            "digital" if rec[24] else "analog", rec[45] & 0x0F, 2 if rec[50] & 0x40 else 1, struct.unpack("<H", rec[47:49])[0])
+            "digital" if rec[24] else "analog", rec[44] & 0x0F, 2 if rec[49] & 0x40 else 1, struct.unpack("<H", rec[46:48])[0])
     if op == pc.OP_WRITE_ZONE and len(a) == 177:
         chans = [struct.unpack("<H", a[17 + 2 * i:19 + 2 * i])[0] for i in range(80)]
         return "%s zone %d name %r channels %s" % (name, a[0], a[1:17].rstrip(b"\xff").decode("ascii", "replace"), [c for c in chans if c])

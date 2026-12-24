@@ -24,6 +24,7 @@
 
 bool SPI_Flash_read(uint32_t a, uint8_t *b, int n) { (void)a; memset(b, 0xFF, (size_t)n); return true; }
 bool SPI_Flash_write(uint32_t a, uint8_t *b, int n) { (void)a; (void)b; (void)n; return true; }
+bool SPI_Flash_eraseSector(uint32_t a) { (void)a; return true; }
 bool codeplugGetOpenGD77CustomDataBounded(CodeplugCustomDataType_t t, uint8_t *b, int n) { (void)t; (void)b; (void)n; return false; }
 bool codeplugSetOpenGD77CustomData(CodeplugCustomDataType_t t, uint8_t *b, int n) { (void)t; (void)b; (void)n; return false; }
 uint32_t ticksGetMillis(void) { static uint32_t t = 0; return t += 60; }   /* for the -DDMR_AES_DIAG_RX build */

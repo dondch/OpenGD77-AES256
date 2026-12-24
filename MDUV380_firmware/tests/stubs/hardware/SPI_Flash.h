@@ -6,4 +6,5 @@
 
 bool SPI_Flash_read(uint32_t addrress, uint8_t *buf, int size);
 bool SPI_Flash_write(uint32_t addr, uint8_t *dataBuf, int size);
+bool SPI_Flash_eraseSector(uint32_t address);
 #endif

@@ -493,6 +493,13 @@ void codeplugChannelSetOptionalDMRID(CodeplugChannel_t *channelBuf, uint32_t dmr
 	//  encrypt = 0x00;
 	//
 
+	// Clearing an ID the channel does not have must not touch the bytes: without the flag,
+	// encrypt holds the channel's AES key slot.
+	if ((dmrIDIsValid == false) && (codeplugChannelGetFlag(channelBuf, CHANNEL_FLAG_OPTIONAL_DMRID) == 0))
+	{
+		return;
+	}
+
 	// Set DMRId and flag, if valid.
 	if (dmrIDIsValid)
 	{

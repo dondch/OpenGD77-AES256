@@ -1154,6 +1154,19 @@ void applicationMainTask(void)
 #if defined(ENABLE_DUAL_SCREEN)
 								uiDualScreenWatchAbort(); // PTT transmits on the active row: tune back to it first
 #endif
+#if defined(ENABLE_SPECTRUM)
+								// A USB sweep session parks the radio in FM: leave it first, or a DMR channel
+								// (an encrypted one included) would transmit clear FM.
+								taskENTER_CRITICAL();
+								spectrumSessionEnd();
+								// The session restores what it found, which is stale after a channel change.
+								if (trxGetMode() != currentChannelData->chMode)
+								{
+									trxSetModeAndBandwidth(currentChannelData->chMode, (codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_BW_25K) != 0));
+									trxSetFrequency(currentChannelData->rxFreq, currentChannelData->txFreq, DMR_MODE_AUTO);
+								}
+								taskEXIT_CRITICAL();
+#endif
 
 								menuSystemPushNewMenu(UI_TX_SCREEN);
 							}

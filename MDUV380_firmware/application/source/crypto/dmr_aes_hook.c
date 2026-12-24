@@ -377,23 +377,32 @@ void dmrAesSetKeyRam(uint8_t keyId, const uint8_t *key32)
 /* Load keys into the RAM store. Key MATERIAL comes from the stock TYT key table in
  * SPI flash (unwrapped per entry); the global TX-key selector comes from the fork's
  * OpenGD77 custom-data AESK header. Called at boot (eager) and after every key edit. */
-void dmrAesLoadKeys(void)
+static uint8_t storedTxKeyId(void)
 {
-    uint8_t key[DMR_AES_KEY_BYTES];
-    s_keysLoaded = 1;
-    dmr_aes_clear_keys();
-    s_txKeyId = 0;
     /* TX-key selector (fork-only; no stock equivalent). Read it before the loop below
      * reuses s_aesBlk. Absent block -> selector stays 0 (encrypted TX disabled). */
     if (codeplugGetOpenGD77CustomDataBounded(CODEPLUG_CUSTOM_DATA_TYPE_AES_KEYS, s_aesBlk, AESK_BLOCK_LEN) &&
         (memcmp(s_aesBlk, "AESK", 4) == 0))
     {
-        s_txKeyId = s_aesBlk[5];
+        return s_aesBlk[5];
     }
-    for (uint8_t id = STOCK_KEY_MIN_ID; id <= STOCK_KEY_MAX_ID; id++)
+    return 0;
+}
+
+/* The HR-C6000 ISR reads the selector and the key slots at key-up, and this can run between the
+ * PTT check and that moment (a key written over USB). So every slot is replaced in place: a key
+ * or selector that has not changed never reads as missing, which would start the call in clear. */
+void dmrAesLoadKeys(void)
+{
+    uint8_t key[DMR_AES_KEY_BYTES];
+    s_keysLoaded = 1;
+    s_txKeyId = storedTxKeyId();
+    for (uint8_t id = 0; id < DMR_AES_MAX_KEYS; id++)
     {
-        if (stockKeyRead(id, key)) { dmr_aes_set_key(id, key); }
+        if ((id >= STOCK_KEY_MIN_ID) && (id <= STOCK_KEY_MAX_ID) && stockKeyRead(id, key)) { dmr_aes_set_key(id, key); }
+        else { dmr_aes_clear_key(id); }
     }
+    memset(key, 0, sizeof key);
 }
 
 uint8_t dmrAesTxKeyId(void)
@@ -442,6 +451,19 @@ int dmrAesEnsureCustomDataRegion(void)
     memcpy(hdr, "OpenGD77", 8);
     hdr[8] = hdr[9] = hdr[10] = hdr[11] = 0xFF;
     return SPI_Flash_write(FLASH_ADDRESS_OFFSET + 0, hdr, 12) ? 1 : 0;
+}
+
+/* Erase the first custom-data sector (boot melody, boot image) but keep the global TX-key
+ * selector, whose block normally lives there too: losing it would silently turn every channel
+ * on "Inherit" into a clear channel. */
+void dmrAesEraseCustomSectorKeepTxKey(void)
+{
+    uint8_t txKeyId = storedTxKeyId();
+    SPI_Flash_eraseSector(FLASH_ADDRESS_OFFSET + 0);
+    if ((txKeyId != 0) && (txKeyId < DMR_AES_MAX_KEYS) && dmrAesEnsureCustomDataRegion())
+    {
+        dmrAesSetTxKeyId(txKeyId);
+    }
 }
 
 /* Clear the stored key for keyId by writing the stock "unset slot" marker (type
@@ -749,7 +771,8 @@ void dmrAesRxEnd(void)
 void dmrAesTxStart(uint8_t keyId, uint32_t miSeed)
 {
     /* ISR context (HR-C6000 timeslot interrupt): keys are eager-loaded at boot; never
-     * do the blocking SPI-flash load here. Unloaded -> dmr_aes_tx_init fails -> clear TX.
+     * do the blocking SPI-flash load here. Unloaded -> dmr_aes_tx_init fails -> not active, and
+     * the caller must then drop the call when keyId was not 0.
      * Called at EVERY key-up (DMR_STATE_TX_START_1), keyId 0 meaning a CLEAR call (no key
      * selected, a data call, hotspot relay). It must positively end any encrypted state: a
      * previous encrypted call can be aborted without DMR_STATE_TX_END_1 (interrupt timeout,

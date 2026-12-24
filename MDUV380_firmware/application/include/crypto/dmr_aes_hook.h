@@ -17,6 +17,7 @@ int     dmrAesSetTxKeyId(uint8_t keyId);
  * that use osDelay, so they must NOT run from the CPS critical section). */
 int      dmrAesEnsureCustomDataRegion(void); /* write the "OpenGD77" magic on a blank custom-data region */
 int      dmrAesClearKey(uint8_t keyId);      /* clear the stored key for keyId */
+void dmrAesEraseCustomSectorKeepTxKey(void); /* erase the first custom-data sector but keep the TX selector */
 uint16_t dmrAesGetKeyMask(void);             /* bit k set => keyId k (1..15) has a stored key */
 /* RX. Decryption is applied in the codec at the 49-bit decoded-AMBE layer
  * (dmrAesRxCodecFrame), NOT on the 27 raw FEC octets. The HR-C6000 ISR calls
