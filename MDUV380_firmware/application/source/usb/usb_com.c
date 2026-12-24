@@ -1600,6 +1600,83 @@ static void cpsHandleCommand(void)
 				replyLength = 11;
 			}
 			return;   /* NOT break -- see above */
+		case 0xB2: // DEV: dump a run of AT1846S registers from one page, atomically.
+			//   [2]=page (the value written to 0x7F), [3]=first, [4]=count.
+			//   Reply: [cmd, 0xB2, page, first, n, n x (hi, lo)]. n < count means a
+			//   read failed, or first + count ran past 0x7E. See spectrum.h.
+			{
+				int n = spectrumDumpRegPage(com_requestbuffer[2], com_requestbuffer[3],
+						com_requestbuffer[4], (uint8_t *)&usbComSendBuf[5]);
+
+				usbComSendBuf[0] = com_requestbuffer[0];
+				usbComSendBuf[1] = 0xB2;
+				usbComSendBuf[2] = com_requestbuffer[2];
+				usbComSendBuf[3] = com_requestbuffer[3];
+				usbComSendBuf[4] = (uint8_t)n;
+				hasToReply = true;
+				replyLength = 5 + (n * 2);
+			}
+			return;   /* NOT break -- see above */
+		case 0xB3: // DEV: tune to any channel word and read lock flag + rssi/noise.
+			//   [2..5]=anchor BE, [6..9]=freq BE (10 Hz units), [10]=settle ms,
+			//   [11]=reads (max 64). Reply: [cmd, 0xB3, n, reg 0x0D hi, lo, n x (rssi, noise)].
+			{
+				uint32_t anchor = (com_requestbuffer[2] << 24) | (com_requestbuffer[3] << 16) |
+						(com_requestbuffer[4] << 8) | com_requestbuffer[5];
+				uint32_t freq = (com_requestbuffer[6] << 24) | (com_requestbuffer[7] << 16) |
+						(com_requestbuffer[8] << 8) | com_requestbuffer[9];
+				uint8_t reads = (com_requestbuffer[11] > 64) ? 64 : com_requestbuffer[11];
+				int n = 0;
+
+				if (trxGetBandFromFrequency(anchor) != FREQUENCY_OUT_OF_BAND)
+				{
+					n = spectrumRawTune(anchor, freq, com_requestbuffer[10], reads,
+							(uint8_t *)&usbComSendBuf[3]);
+				}
+				else
+				{
+					usbComSendBuf[3] = 0;
+					usbComSendBuf[4] = 0;
+				}
+
+				usbComSendBuf[0] = com_requestbuffer[0];
+				usbComSendBuf[1] = 0xB3;
+				usbComSendBuf[2] = (uint8_t)n;
+				hasToReply = true;
+				replyLength = 5 + (n * 2);
+			}
+			return;   /* NOT break -- see above */
+		case 0xB4: // DEV: write one AT1846S register on a given page, atomically.
+			//   [2]=page, [3]=reg, [4]=hi, [5]=lo. Reply: [cmd, 0xB4, ok].
+			usbComSendBuf[0] = com_requestbuffer[0];
+			usbComSendBuf[1] = 0xB4;
+			usbComSendBuf[2] = (uint8_t)(spectrumWriteRegPage(com_requestbuffer[2],
+					com_requestbuffer[3], com_requestbuffer[4], com_requestbuffer[5]) ? 1 : 0);
+			hasToReply = true;
+			replyLength = 3;
+			return;   /* NOT break -- see above */
+		case 0xB5: // DEV: sample PC3 (ADC channel 13). [2..3]=count BE (max 760),
+			//   [4..5]=interval us BE. Reply: [cmd, 0xB5, n BE(2), n x 16-bit BE].
+			{
+				uint16_t count = (com_requestbuffer[2] << 8) | com_requestbuffer[3];
+				uint16_t interval = (com_requestbuffer[4] << 8) | com_requestbuffer[5];
+				int n;
+
+				if (count > 760)
+				{
+					count = 760;
+				}
+
+				n = spectrumAdcCapture(count, interval, (uint8_t *)&usbComSendBuf[4]);
+
+				usbComSendBuf[0] = com_requestbuffer[0];
+				usbComSendBuf[1] = 0xB5;
+				usbComSendBuf[2] = (uint8_t)((n >> 8) & 0xFF);
+				usbComSendBuf[3] = (uint8_t)(n & 0xFF);
+				hasToReply = true;
+				replyLength = 4 + (n * 2);
+			}
+			return;   /* NOT break -- see above */
 #endif
 #ifdef ENABLE_KEY_INJECTION
 		case 0x98: // DEV: write the settings (and VFOs) to flash now. On this platform the

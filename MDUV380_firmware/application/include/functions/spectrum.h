@@ -126,6 +126,38 @@ bool spectrumReadReg(uint8_t reg, uint8_t *hi, uint8_t *lo);
  * AT1846sInit() or bandwidth change puts it right. */
 bool spectrumWriteRegRaw(uint8_t reg, uint8_t hi, uint8_t lo);
 
+/* Read a run of registers from one register page in a single call (CPS 0xB2).
+ *
+ * 0x7F selects the page. Page 1 holds the AGC gain table the bandwidth tables write and
+ * nothing else that is documented, and every other piece of driver traffic assumes
+ * page 0. So the select, the reads and the return to page 0 have to happen with nothing
+ * in between -- which is why this is one firmware call and not three host commands. The
+ * only caller is the CPS handler, which already holds the critical section.
+ *
+ * The select goes straight onto the bus, so the driver's page tracking and value cache
+ * never hear of it; that is correct because the chip is back on page 0 on every path
+ * out. `out` receives hi, lo per register. Returns the number of registers read. */
+int spectrumDumpRegPage(uint8_t page, uint8_t first, uint8_t count, uint8_t *out);
+
+/* Tune the PLL to any channel word, in or out of the radio's bands, and report what the
+ * chip makes of it (CPS 0xB3). The front end is set up for `anchorFreq`, which must be a
+ * frequency the radio accepts; `freq` is then latched without any band check. out[0..1]
+ * is register 0x0D, whose bit 15 is the vendor's pll_lock_det_flag, followed by nReads
+ * (rssi, noise) pairs taken after settleMs. Receive only. Frequencies in 10 Hz units. */
+int spectrumRawTune(uint32_t anchorFreq, uint32_t freq, uint8_t settleMs, uint8_t nReads,
+		uint8_t *out);
+
+/* One register write on a given page, with the return to page 0 in the same call
+ * (CPS 0xB4). The counterpart to spectrumDumpRegPage(); see there for why the page
+ * select cannot be left to the host. */
+bool spectrumWriteRegPage(uint8_t page, uint8_t reg, uint8_t hi, uint8_t lo);
+
+/* Sample MCU pin PC3 (ADC channel 13) on ADC2, which the firmware does not otherwise
+ * use (CPS 0xB5). OpenRTX reads the receiver's baseband there; this is the check that
+ * the same net exists on this board. out receives 12-bit samples, hi then lo. Returns
+ * the number taken. */
+int spectrumAdcCapture(uint16_t nSamples, uint16_t intervalUs, uint8_t *out);
+
 /* ---- split-dwell scan experiment ----
  * scanStart() gives every channel the same dwell: settingsGetScanStepTimeMilliseconds(),
  * whose floor is TIMESLOT_DURATION (30 ms). For a DIGITAL channel that floor is real --

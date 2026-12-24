@@ -221,6 +221,31 @@ bool spectrumWriteRegRaw(uint8_t reg, uint8_t hi, uint8_t lo)
 	return spectrumRawWrite(reg, hi, lo);
 }
 
+int spectrumDumpRegPage(uint8_t page, uint8_t first, uint8_t count, uint8_t *out)
+{
+	int n = 0;
+
+	if (((uint16_t)first + count) > 0x7F)
+	{
+		return 0;   // 0x7F is the page select itself, and is not part of any page
+	}
+
+	if (spectrumRawWrite(0x7F, 0x00, page))
+	{
+		for (; n < count; n++)
+		{
+			if (radioReadReg2byte((uint8_t)(first + n), &out[n * 2], &out[(n * 2) + 1]) == false)
+			{
+				break;
+			}
+		}
+	}
+
+	spectrumRawWrite(0x7F, 0x00, 0x00);
+
+	return n;
+}
+
 /* Split-dwell scan experiment. See spectrum.h. 0 = stock behaviour. */
 uint16_t spectrumScanAnalogDwellMs = 0;
 
@@ -845,3 +870,95 @@ void spectrumTick(void)
 }
 
 #endif /* ENABLE_SPECTRUM */
+
+#if defined(ENABLE_SPECTRUM)
+int spectrumRawTune(uint32_t anchorFreq, uint32_t freq, uint8_t settleMs, uint8_t nReads,
+		uint8_t *out)
+{
+	spectrumSavedState_t saved;
+	uint8_t mode = (uint8_t)(SPECTRUM_MODE_FORCE_FM | SPECTRUM_RETUNE_LATCH);
+	int i;
+
+	spectrumSessionEnd();
+	spectrumEnter(&saved, mode);
+
+	radioSetFrequency(anchorFreq, false);
+	spectrumWaitCycles(spectrumCycles(), SPECTRUM_RX_RESTART_SETTLE_US * s_cyclesPerUs);
+	spectrumCacheRegs();
+
+	spectrumRetune(freq, mode);
+	spectrumWaitCycles(spectrumCycles(), (uint32_t)settleMs * 1000U * s_cyclesPerUs);
+
+	radioReadReg2byte(0x0D, &out[0], &out[1]);
+
+	for (i = 0; i < nReads; i++)
+	{
+		spectrumSampleReg(AT1846S_REG_RSSI, &out[2 + (i * 2)], &out[3 + (i * 2)]);
+	}
+
+	spectrumLeave(&saved);
+
+	return nReads;
+}
+
+bool spectrumWriteRegPage(uint8_t page, uint8_t reg, uint8_t hi, uint8_t lo)
+{
+	bool ok = (spectrumRawWrite(0x7F, 0x00, page) && spectrumRawWrite(reg, hi, lo));
+
+	spectrumRawWrite(0x7F, 0x00, 0x00);
+
+	return ok;
+}
+
+int spectrumAdcCapture(uint16_t nSamples, uint16_t intervalUs, uint8_t *out)
+{
+	uint32_t t0, step;
+	int i;
+
+	spectrumTimerInit();
+
+	__HAL_RCC_GPIOC_CLK_ENABLE();
+	__HAL_RCC_ADC2_CLK_ENABLE();
+
+	GPIOC->MODER |= (3U << (3 * 2));     // PC3 analog
+	GPIOC->PUPDR &= ~(3U << (3 * 2));
+
+	ADC2->CR1 = 0;
+	ADC2->SMPR1 = (ADC2->SMPR1 & ~(7U << 9)) | (3U << 9);   // channel 13, 56 cycles
+	ADC2->SQR1 = 0;
+	ADC2->SQR3 = 13;
+	ADC2->CR2 = ADC_CR2_ADON;
+
+	t0 = spectrumCycles();
+	spectrumWaitCycles(t0, 20U * s_cyclesPerUs);
+
+	step = (uint32_t)intervalUs * s_cyclesPerUs;
+	t0 = spectrumCycles();
+
+	for (i = 0; i < nSamples; i++)
+	{
+		uint32_t guard = 200000U;
+		uint16_t v;
+
+		spectrumWaitCycles(t0, (uint32_t)i * step);
+
+		ADC2->CR2 |= ADC_CR2_SWSTART;
+		while (((ADC2->SR & ADC_SR_EOC) == 0U) && (--guard != 0U))
+		{
+		}
+
+		if (guard == 0U)
+		{
+			break;   // a dead converter must not hang the CPS critical section
+		}
+
+		v = (uint16_t)ADC2->DR;
+		out[i * 2] = (uint8_t)(v >> 8);
+		out[(i * 2) + 1] = (uint8_t)(v & 0xFF);
+	}
+
+	ADC2->CR2 = 0;
+
+	return i;
+}
+#endif

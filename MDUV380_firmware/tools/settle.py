@@ -52,6 +52,7 @@ CMD_REG_WRITE = 0xAB
 CMD_SQUELCH = 0xAC
 CMD_DETECT = 0xAD
 CMD_REJECT = 0xAE
+CMD_REG_DUMP = 0xB2
 
 DETECT_NAMES = {"stock": 0, "rssi": 1, "chipsq": 2, "auto": 3}
 
@@ -163,6 +164,21 @@ def writeReg(ser, reg, value):
     ser.flush()
     r = readExact(ser, 6)
     return (len(r) == 6) and (r[5] == 1)
+
+
+def dumpPage(ser, page, first=0x00, count=0x7F):
+    """One register page, read by the firmware with nothing else touching the chip.
+
+    Returns {reg: value}. Short if a read failed part way."""
+    ser.reset_input_buffer()
+    ser.write(struct.pack(">BBBBB", ord("C"), CMD_REG_DUMP, page, first, count))
+    ser.flush()
+    head = readExact(ser, 5)
+    if (len(head) < 5) or (head[1] != CMD_REG_DUMP):
+        sys.exit("no 0xB2 reply -- is this firmware older than the page dump?")
+    body = readExact(ser, head[4] * 2)
+    return {first + i: (body[i * 2] << 8) | body[(i * 2) + 1]
+            for i in range(len(body) // 2)}
 
 
 # ------------------------------------------------- 0x5A, the detection counts
@@ -619,6 +635,40 @@ def doRegs(ser, args):
             print("  %s = %04X" % (key, regs[key]))
 
 
+# ------------------------------------------------------------------ mode: pages
+#
+# Each page is read twice. A register that differs between the two reads is a live
+# reading (rssi, noise, PLL state), not configuration, and is marked `~` so that it is
+# not mistaken for a page difference.
+
+def doPages(ser, args):
+    pages = [int(p, 0) for p in args.pages.split(",")]
+    snap, live = {}, {}
+    for page in pages:
+        a = dumpPage(ser, page)
+        b = dumpPage(ser, page)
+        snap[page] = a
+        live[page] = {r for r in a if a[r] != b.get(r)}
+        print("page %d: read %d registers" % (page, len(a)))
+
+    base = snap[pages[0]]
+    print("\n  reg  " + "  ".join("page%-3d" % p for p in pages) + "   ~ = changed between reads")
+    for reg in range(0x7F):
+        cells = []
+        for page in pages:
+            v = snap[page].get(reg)
+            cells.append("  --   " if v is None else
+                         "%04X%s  " % (v, "~" if reg in live[page] else " "))
+        differs = any(snap[p].get(reg) != base.get(reg) for p in pages[1:])
+        print("  0x%02X %s%s" % (reg, "  ".join(cells), "  <-- pages differ" if differs else ""))
+
+    if args.save:
+        with open(args.save, "w") as fh:
+            json.dump({str(p): {"0x%02X" % r: v for r, v in snap[p].items()} for p in pages},
+                      fh, indent=1, sort_keys=True)
+        print("wrote %s" % args.save)
+
+
 # --------------------------------------------------------------------- mode: sq
 
 def doDetect(ser, args):
@@ -721,6 +771,10 @@ def main():
                    help="park the receiver on this MHz for the snapshot, so the carrier "
                         "is actually being received while the registers are read")
 
+    p = sub.add_parser("pages", help="dump whole AT1846S register pages (CPS 0xB2)")
+    p.add_argument("--pages", default="0,1", help="comma-separated 0x7F values")
+    p.add_argument("--save", help="write the dump to this JSON file")
+
     sub.add_parser("sq", help="what threshold is the scanner really using?")
 
     p = sub.add_parser("detect", help="set the scanner's decision rule (CPS 0xAD)")
@@ -747,7 +801,7 @@ def main():
 
     ser = serial.Serial(findPort(args.port), 115200, timeout=2.0)
     try:
-        {"split": doSplit, "triggers": doTriggers, "regs": doRegs, "sq": doSq,
+        {"split": doSplit, "triggers": doTriggers, "regs": doRegs, "sq": doSq, "pages": doPages,
          "detect": doDetect}[args.cmd](ser, args)
     finally:
         ser.close()
