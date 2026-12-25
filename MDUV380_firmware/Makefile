@@ -42,8 +42,8 @@ INCS  = -I. -ICore/Inc \
 #   ENABLE_SCAN_INSIGHT    ANALOG VFO scan, from two AT1846S readouts. On a 12.5 kHz step the
 #                          scan tunes every third channel and reads the two beside it off the
 #                          chip's neighbour-channel meters, visiting one only when its meter
-#                          lifts. A strong carrier the scan stopped on that stays unmodulated
-#                          for 1.5 s is skipped for the rest of that scan. Needs the fast
+#                          lifts. A strong carrier the scan stopped on that reads unmodulated
+#                          over a 2 s window is skipped for the next 2 minutes. Needs the fast
 #                          reject, so ENABLE_FAST_SCAN (or ENABLE_SPECTRUM). In no profile yet.
 #   ENABLE_DUAL_SCREEN     Dual screen (two rows, A and B, each a VFO or a zone channel, like
 #                          the Anytone radios), the row watch, and the Dual Watch options menu

@@ -29,11 +29,12 @@ static scanInsightRange_t range(int channels, int direction)
     return r;
 }
 
-static int32_t at;   /* where the radio is tuned */
+static int32_t at;            /* where the radio is tuned */
+static uint32_t now = 1000;   /* ms */
 
 static scanInsightVisit_t next(const scanInsightRange_t *r)
 {
-    return scanInsightNext(at, r, &at);
+    return scanInsightNext(at, r, now, &at);
 }
 
 /* A scan of channels 0..10 going up from channel 0, walked past the seeding centre:
@@ -135,7 +136,7 @@ static void testCentreCarrierDoesNotTeachTheFloors(void)
     scanInsightLive_t live;
     startUpwardScan(&r);
     for (int i = 0; i < 40; i++) { scanInsightLookAside(true, UP_QUIET - 6, LO_QUIET - 6, true); }
-    scanInsightGetLive(&live);
+    scanInsightGetLive(&live, now);
     check(live.floorUpper == 33 && live.floorLower == 20, "40 samples taken under a centre carrier leave both floors where they were");
 }
 
@@ -271,7 +272,7 @@ static void testRememberedDeadCarrierIsNotVisited(void)
 {
     scanInsightRange_t r = range(11, 1);
     startUpwardScan(&r);
-    scanInsightDeadRemember(CH(6));
+    scanInsightDeadRemember(CH(6), now);
     scanInsightLookAside(true, UP_QUIET + 15, LO_QUIET, false);
     scanInsightVisit_t v = next(&r);
     check(v == SCAN_INSIGHT_VISIT_CENTRE && at == CH(8), "upper lift comes from a remembered dead carrier on 6: no visit");
@@ -282,14 +283,20 @@ static void testBaselineTable(void)
     uint8_t b = 0;
     check(scanInsightBaselineFor(0x3F, &b) && b == 0xA2, "baseline at RSSI 0x3F is 0xA2");
     check(scanInsightBaselineFor(0x45, &b) && b == 0x98, "baseline at RSSI 0x45 is 0x98");
+    check(scanInsightBaselineFor(0x40, &b) && b == 0xA0, "baseline at RSSI 0x40 is interpolated to 0xA0");
     check(scanInsightBaselineFor(0x42, &b) && b == 0x9D, "baseline at RSSI 0x42 is interpolated to 0x9D");
     check(scanInsightBaselineFor(0x3E, &b) == false, "RSSI 0x3E is below the table: not judged");
     check(scanInsightBaselineFor(0x46, &b) == false, "RSSI 0x46 is above the table: not judged");
 }
 
-static int samplesUntilDead(uint8_t rssi, uint8_t modulation, int maxSamples)
+/* All dead-carrier samples below are 20 ms apart, as the scan takes them, against the
+ * default 2000 ms window: sample 1 opens a window and sample 101 closes it. */
+#define RSSI_STRONG  0x40
+static uint8_t withLift(int lift) { return (uint8_t)(0xA0 + lift); }   /* 0xA0 = baseline at 0x40 */
+
+static int feed(uint8_t rssi, uint8_t modulation, int samples)
 {
-    for (int i = 1; i <= maxSamples; i++)
+    for (int i = 1; i <= samples; i++)
     {
         if (scanInsightDeadSample(rssi, modulation, 20)) { return i; }
     }
@@ -299,52 +306,134 @@ static int samplesUntilDead(uint8_t rssi, uint8_t modulation, int maxSamples)
 static void testWeakCarrierNeverSkipped(void)
 {
     scanInsightDeadRestart();
-    check(samplesUntilDead(0x36, 0xB6, 500) == 0, "RSSI 0x36 reading 0xB6 for 10 s: never skipped");
-    check(samplesUntilDead(0x3B, 0xB2, 500) == 0, "RSSI 0x3B at its unmodulated 0xB2 for 10 s: never skipped");
-    check(samplesUntilDead(0x50, 0x90, 500) == 0, "RSSI 0x50, above the measured table, for 10 s: never skipped");
+    check(feed(0x36, 0xB6, 1000) == 0, "RSSI 0x36 reading 0xB6 for 20 s: never skipped");
+    check(feed(0x3B, 0xB2, 1000) == 0, "RSSI 0x3B at its unmodulated 0xB2 for 20 s: never skipped");
+    check(feed(0x50, 0x90, 1000) == 0, "RSSI 0x50, above the measured table, for 20 s: never skipped");
 }
 
-static void testStrongUnmodulatedSkippedAfterFullWindow(void)
+static void testQuietCarrierSkippedAtWindowEnd(void)
 {
     scanInsightDeadRestart();
-    /* Sample 1 opens the window at 0 ms; sample 76 is 1500 ms after it. */
-    check(samplesUntilDead(0x3F, 0xA1, 500) == 76, "RSSI 0x3F reading 0xA1 every 20 ms: skipped at 1500 ms, not before");
+    check(feed(RSSI_STRONG, withLift(-1), 1000) == 101, "steady lift -1: skipped at 2000 ms, not before");
     scanInsightDeadRestart();
-    check(samplesUntilDead(0x3F, 0xA4, 500) == 76, "0xA4 is within the margin of 2 above the 0xA2 baseline: still unmodulated");
+    check(feed(RSSI_STRONG, withLift(7), 1000) == 101, "steady lift +7, the mean limit itself: skipped at 2000 ms");
 }
 
-static void testModulatedNeverSkipped(void)
+/* The unmodulated carrier as measured on the bench: 120 samples, lift -1..+12. */
+static void testNoisyUnmodulatedSkippedAtWindowEnd(void)
 {
+    static const int count[14] = { 3, 6, 11, 12, 20, 13, 22, 11, 7, 4, 5, 2, 2, 2 };   /* lift -1 .. +12 */
+    int lifts[120];
+    int n = 0;
+    uint32_t rng = 0x2468ACEu;
+    int deadAt = 0;
+
+    for (int v = 0; v < 14; v++) { for (int k = 0; k < count[v]; k++) { lifts[n++] = v - 1; } }
+    for (int i = n - 1; i > 0; i--)
+    {
+        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+        int j = (int)(rng % (uint32_t)(i + 1));
+        int tmp = lifts[i]; lifts[i] = lifts[j]; lifts[j] = tmp;
+    }
+
     scanInsightDeadRestart();
-    check(samplesUntilDead(0x3F, 0xA8, 500) == 0, "RSSI 0x3F reading 0xA8 (1 kHz deviation) for 10 s: never skipped");
-    check(samplesUntilDead(0x3F, 0xA5, 500) == 0, "0xA5, one count past the margin, for 10 s: never skipped");
+    for (int i = 0; (i < 400) && (deadAt == 0); i++)
+    {
+        if (scanInsightDeadSample(RSSI_STRONG, withLift(lifts[i % n]), 20)) { deadAt = i + 1; }
+    }
+    check(n == 120, "the bench histogram holds 120 samples");
+    check(deadAt == 101, "the measured unmodulated carrier, samples from -1 to +12 in shuffled order: skipped at 2000 ms");
 }
 
-static void testSpeechPauseRestartsTheWindow(void)
+static void testModulationNeverSkipped(void)
 {
     scanInsightDeadRestart();
-    int dead = samplesUntilDead(0x3F, 0xA1, 60);          /* 1.2 s of silence */
-    dead += scanInsightDeadSample(0x3F, 0xAD, 20) ? 1 : 0; /* one syllable */
-    dead += samplesUntilDead(0x3F, 0xA1, 75);              /* 1.48 s of silence */
-    check(dead == 0, "1.2 s pause, one modulated sample, 1.48 s pause: not skipped");
-    check(scanInsightDeadSample(0x3F, 0xA1, 20) == true, "the pause reaching 1500 ms on its own is skipped");
+    check(feed(RSSI_STRONG, withLift(15), 1000) == 0, "steady lift +15 (2.5 kHz deviation) for 20 s: never skipped");
+    check(feed(RSSI_STRONG, withLift(10), 1000) == 0, "steady lift +10, under the peak limit but over the mean limit, for 20 s: never skipped");
+    check(feed(RSSI_STRONG, withLift(8), 1000) == 0, "steady lift +8, one over the mean limit, for 20 s: never skipped");
+}
+
+static void testSpikeRestartsTheWindow(void)
+{
+    scanInsightDeadRestart();
+    int early = feed(RSSI_STRONG, withLift(4), 99);
+    early += scanInsightDeadSample(RSSI_STRONG, withLift(14), 20) ? 1 : 0;
+    check(early == 0, "99 samples at +4 then one at +14: not skipped");
+    check(feed(RSSI_STRONG, withLift(4), 1000) == 101, "and the +14 spike restarted the window: a full 2000 ms more is needed");
+
+    scanInsightDeadRestart();
+    feed(RSSI_STRONG, withLift(4), 99);
+    scanInsightDeadSample(RSSI_STRONG, withLift(13), 20);
+    check(scanInsightDeadSample(RSSI_STRONG, withLift(4), 20) == true, "a sample at +13, the peak limit itself, does not restart it");
+}
+
+static void testUnjudgeableSampleRestartsTheWindow(void)
+{
+    scanInsightDeadRestart();
+    feed(RSSI_STRONG, withLift(4), 99);
+    scanInsightDeadSample(0x50, withLift(4), 20);
+    check(feed(RSSI_STRONG, withLift(4), 1000) == 101, "one sample with RSSI outside the table restarts the window");
+}
+
+static void testLiveWindowReadout(void)
+{
+    scanInsightLive_t live;
+    scanInsightDeadRestart();
+    feed(RSSI_STRONG, withLift(4), 11);
+    scanInsightDeadSample(RSSI_STRONG, withLift(9), 20);
+    scanInsightGetLive(&live, now);
+    check(live.deadRunMs == 220 && live.deadSamples == 12, "12 samples in: the window is 220 ms old");
+    check(live.deadLiftMean == 4 && live.deadLiftPeak == 9, "its mean lift reads 4 (53 / 12) and its peak 9");
+    feed(RSSI_STRONG, withLift(4), 89);
+    scanInsightGetLive(&live, now);
+    check(live.deadSamples == 0 && live.deadLastMean == 4 && live.deadLastPeak == 9, "after the verdict the finished window's mean and peak stay readable");
 }
 
 static void testDeadMemory(void)
 {
+    scanInsightLive_t live;
     scanInsightScanStart();
     scanInsightCountersReset();
-    for (int i = 0; i < 8; i++) { scanInsightDeadRemember(CH(i)); }
+    scanInsightDeadExpirySeconds = 120;
+
+    for (int i = 0; i < 8; i++) { scanInsightDeadRemember(CH(i), 1000u + (uint32_t)i * 1000u); }   /* at 1 s .. 8 s */
     int held = 0;
-    for (int i = 0; i < 8; i++) { held += scanInsightDeadIsRemembered(CH(i)) ? 1 : 0; }
-    check(held == 8, "eight frequencies are remembered");
-    scanInsightDeadRemember(CH(3));
-    check(scanInsightDeadIsRemembered(CH(0)) == true, "remembering one twice does not push another out");
-    scanInsightDeadRemember(CH(8));
-    check(scanInsightDeadIsRemembered(CH(8)) == true && scanInsightDeadIsRemembered(CH(0)) == false, "the ninth replaces the oldest");
+    for (int i = 0; i < 8; i++) { held += scanInsightDeadIsRemembered(CH(i), 9000) ? 1 : 0; }
+    scanInsightGetLive(&live, 9000);
+    check(held == 8 && live.deadRemembered == 8, "eight frequencies are remembered");
+    scanInsightDeadRemember(CH(3), 9000);
+    check(scanInsightDeadIsRemembered(CH(0), 9000) == true, "remembering one twice does not push another out");
+    scanInsightDeadRemember(CH(8), 10000);
+    check(scanInsightDeadIsRemembered(CH(8), 10000) == true && scanInsightDeadIsRemembered(CH(0), 10000) == false, "the ninth replaces the oldest");
     check(scanInsightDeadSkips == 10, "dead-carrier skip counter");
+
+    check(scanInsightDeadIsRemembered(CH(1), 121999) == true, "channel 1, remembered at 2 s, is still skipped at 121.999 s");
+    check(scanInsightDeadIsRemembered(CH(1), 122000) == false, "and forgotten 120 s after it was remembered");
+    check(scanInsightDeadIsRemembered(CH(3), 128999) == true && scanInsightDeadIsRemembered(CH(3), 129000) == false, "channel 3 was called dead again at 9 s: its 120 s run from then");
+    scanInsightGetLive(&live, 129500);
+    check(live.deadRemembered == 1, "at 129.5 s only channel 8, remembered at 10 s, is left");
+
+    scanInsightDeadExpirySeconds = 0;
+    check(scanInsightDeadIsRemembered(CH(1), 4000000000u) == true, "expiry 0: nothing is forgotten before the scan ends");
+    scanInsightDeadExpirySeconds = 120;
+
+    scanInsightDeadRemember(CH(10), 0xFFFFFF00u);
+    check(scanInsightDeadIsRemembered(CH(10), 0x00000100u) == true, "the millisecond clock wrapping does not forget a carrier remembered 512 ms ago");
+
     scanInsightScanStart();
-    check(scanInsightDeadIsRemembered(CH(8)) == false && scanInsightDeadIsRemembered(0) == false, "a new scan starts with nothing remembered");
+    check(scanInsightDeadIsRemembered(CH(8), 10000) == false && scanInsightDeadIsRemembered(0, 10000) == false, "a new scan starts with nothing remembered");
+}
+
+static void testExpiredDeadCarrierIsVisitedAgain(void)
+{
+    scanInsightRange_t r = range(11, 1);
+    startUpwardScan(&r);
+    scanInsightDeadRemember(CH(6), now);
+    now += 120000;
+    scanInsightLookAside(true, UP_QUIET + 15, LO_QUIET, false);
+    scanInsightVisit_t v = next(&r);
+    now -= 120000;
+    check(v == SCAN_INSIGHT_VISIT_UPPER && at == CH(6), "120 s after channel 6 was called dead, a lift on it earns a visit again");
 }
 
 int main(void)
@@ -365,10 +454,14 @@ int main(void)
     testRememberedDeadCarrierIsNotVisited();
     testBaselineTable();
     testWeakCarrierNeverSkipped();
-    testStrongUnmodulatedSkippedAfterFullWindow();
-    testModulatedNeverSkipped();
-    testSpeechPauseRestartsTheWindow();
+    testQuietCarrierSkippedAtWindowEnd();
+    testNoisyUnmodulatedSkippedAtWindowEnd();
+    testModulationNeverSkipped();
+    testSpikeRestartsTheWindow();
+    testUnjudgeableSampleRestartsTheWindow();
+    testLiveWindowReadout();
     testDeadMemory();
+    testExpiredDeadCarrierIsVisitedAgain();
     printf("%s\n", fails ? "FAILED" : "ALL PASS");
     return fails ? 1 : 0;
 }

@@ -14,7 +14,9 @@
 uint8_t  scanInsightEnable = (SCAN_INSIGHT_NEIGHBOUR | SCAN_INSIGHT_DEAD_CARRIER);
 uint8_t  scanInsightNeighbourMargin = SCAN_INSIGHT_DEFAULT_NEIGHBOUR_MARGIN;
 uint16_t scanInsightDeadWindowMs = SCAN_INSIGHT_DEFAULT_DEAD_WINDOW_MS;
-uint8_t  scanInsightDeadMargin = SCAN_INSIGHT_DEFAULT_DEAD_MARGIN;
+uint8_t  scanInsightDeadMeanLimit = SCAN_INSIGHT_DEFAULT_DEAD_MEAN_LIMIT;
+uint8_t  scanInsightDeadPeakLimit = SCAN_INSIGHT_DEFAULT_DEAD_PEAK_LIMIT;
+uint16_t scanInsightDeadExpirySeconds = SCAN_INSIGHT_DEFAULT_DEAD_EXPIRY_SECONDS;
 
 /* MEASURED, unmodulated carrier: 0xB2 at RSSI 0x3B, 0xA2 at 0x3F, 0x98 at 0x45. The
  * 0x3B point is left out on purpose. Its baseline is 4 counts under the 0xB6 the
@@ -58,10 +60,20 @@ static struct
 	bool    valid;
 } s_walk;
 
-static int32_t  s_deadMemory[SCAN_INSIGHT_DEAD_MEMORY];
-static uint8_t  s_deadMemoryNext = 0;
-static uint16_t s_deadRunMs = 0;
-static bool     s_deadRunning = false;
+static struct
+{
+	int32_t  freq;       // 0 = free
+	uint32_t sinceMs;    // when it was last called dead
+} s_deadMemory[SCAN_INSIGHT_DEAD_MEMORY];
+
+/* The window being gathered: a tumbling one, opened by its first sample. */
+static struct
+{
+	uint16_t runMs;
+	uint16_t samples;
+	int32_t  liftSum;
+	int16_t  liftPeak;
+} s_deadWindow;
 
 static scanInsightLive_t s_live;
 
@@ -98,16 +110,15 @@ void scanInsightScanStart(void)
 
 	for (int i = 0; i < SCAN_INSIGHT_DEAD_MEMORY; i++)
 	{
-		s_deadMemory[i] = 0;
+		s_deadMemory[i].freq = 0;
 	}
-	s_deadMemoryNext = 0;
 
 	scanInsightDeadRestart();
 }
 
-static bool visitable(int32_t freq, const scanInsightRange_t *range)
+static bool visitable(int32_t freq, const scanInsightRange_t *range, uint32_t nowMs)
 {
-	return ((freq >= range->low) && (freq <= range->high) && (scanInsightDeadIsRemembered(freq) == false));
+	return ((freq >= range->low) && (freq <= range->high) && (scanInsightDeadIsRemembered(freq, nowMs) == false));
 }
 
 /* The centre after `c`. A sampled centre has observed c +/- step, so the next one sits
@@ -143,7 +154,7 @@ static int32_t nextCentre(int32_t c, bool sampled, const scanInsightRange_t *ran
 	return (((c - advance) >= range->low) ? (c - advance) : firstUnobserved);
 }
 
-scanInsightVisit_t scanInsightNext(int32_t tunedFreq, const scanInsightRange_t *range, int32_t *nextFreq)
+scanInsightVisit_t scanInsightNext(int32_t tunedFreq, const scanInsightRange_t *range, uint32_t nowMs, int32_t *nextFreq)
 {
 	/* The neighbour behind the direction of travel first, so the walk ends each centre
 	 * moving the way the scan is going. */
@@ -176,7 +187,7 @@ scanInsightVisit_t scanInsightNext(int32_t tunedFreq, const scanInsightRange_t *
 
 			s_walk.owed &= (uint8_t)~order[i];
 
-			if (visitable(freq, range))
+			if (visitable(freq, range, nowMs))
 			{
 				if (upper)
 				{
@@ -274,68 +285,144 @@ bool scanInsightBaselineFor(uint8_t rssi, uint8_t *baseline)
 
 void scanInsightDeadRestart(void)
 {
-	s_deadRunMs = 0;
-	s_deadRunning = false;
-	s_live.deadRunMs = 0;
+	s_deadWindow.runMs = 0;
+	s_deadWindow.samples = 0;
+	s_deadWindow.liftSum = 0;
+	s_deadWindow.liftPeak = 0;
+}
+
+static int8_t roundedMean(int32_t sum, int32_t n)
+{
+	return (int8_t)((n == 0) ? 0 : ((sum >= 0) ? ((sum + (n / 2)) / n) : -((-sum + (n / 2)) / n)));
 }
 
 bool scanInsightDeadSample(uint8_t rssi, uint8_t modulation, uint16_t elapsedMs)
 {
 	uint8_t baseline = 0;
 	bool judged = scanInsightBaselineFor(rssi, &baseline);
+	int16_t lift = (int16_t)((int16_t)modulation - (int16_t)baseline);
 
 	s_live.lastRssi = rssi;
 	s_live.lastModulation = modulation;
 	s_live.lastBaseline = (judged ? baseline : 0);
 
-	if ((judged == false) || (((int32_t)modulation) > ((int32_t)baseline + (int32_t)scanInsightDeadMargin)))
+	if ((judged == false) || (lift > (int16_t)scanInsightDeadPeakLimit))
 	{
 		scanInsightDeadRestart();
 		return false;
 	}
 
-	/* The first unmodulated sample opens the window. Time counts from it, not to it. */
-	if (s_deadRunning)
+	/* The first sample opens the window. Time counts from it, not to it. */
+	if (s_deadWindow.samples != 0)
 	{
-		uint32_t run = (uint32_t)s_deadRunMs + elapsedMs;
+		uint32_t run = (uint32_t)s_deadWindow.runMs + elapsedMs;
 
-		s_deadRunMs = (uint16_t)((run > 0xFFFFU) ? 0xFFFFU : run);
+		s_deadWindow.runMs = (uint16_t)((run > 0xFFFFU) ? 0xFFFFU : run);
 	}
-	s_deadRunning = true;
-	s_live.deadRunMs = s_deadRunMs;
 
-	return (s_deadRunMs >= scanInsightDeadWindowMs);
+	if ((s_deadWindow.samples == 0) || (lift > s_deadWindow.liftPeak))
+	{
+		s_deadWindow.liftPeak = lift;
+	}
+	s_deadWindow.liftSum += lift;
+	s_deadWindow.samples++;
+
+	if (s_deadWindow.runMs < scanInsightDeadWindowMs)
+	{
+		return false;
+	}
+
+	/* A whole window with no sample past the peak limit. Its mean decides, and either
+	 * way the next sample opens a new window. */
+	{
+		bool dead = (s_deadWindow.liftSum <= ((int32_t)scanInsightDeadMeanLimit * (int32_t)s_deadWindow.samples));
+
+		s_live.deadLastMean = roundedMean(s_deadWindow.liftSum, (int32_t)s_deadWindow.samples);
+		s_live.deadLastPeak = (int8_t)s_deadWindow.liftPeak;
+		scanInsightDeadRestart();
+		return dead;
+	}
 }
 
-void scanInsightDeadRemember(int32_t freq)
+static bool deadEntryLive(int i, uint32_t nowMs)
 {
+	if (s_deadMemory[i].freq == 0)
+	{
+		return false;
+	}
+
+	/* Unsigned subtraction, so the millisecond counter may wrap. */
+	return ((scanInsightDeadExpirySeconds == 0) ||
+			((uint32_t)(nowMs - s_deadMemory[i].sinceMs) < ((uint32_t)scanInsightDeadExpirySeconds * 1000U)));
+}
+
+void scanInsightDeadRemember(int32_t freq, uint32_t nowMs)
+{
+	int slot = -1;
+
 	scanInsightDeadSkips++;
 
-	if (scanInsightDeadIsRemembered(freq) == false)
+	for (int i = 0; i < SCAN_INSIGHT_DEAD_MEMORY; i++)
 	{
-		s_deadMemory[s_deadMemoryNext] = freq;
-		s_deadMemoryNext = (uint8_t)((s_deadMemoryNext + 1) % SCAN_INSIGHT_DEAD_MEMORY);
+		if (s_deadMemory[i].freq == freq)
+		{
+			slot = i;
+			break;
+		}
+
+		if ((slot < 0) && (deadEntryLive(i, nowMs) == false))
+		{
+			slot = i;
+		}
 	}
+
+	if (slot < 0)
+	{
+		slot = 0;
+		for (int i = 1; i < SCAN_INSIGHT_DEAD_MEMORY; i++)
+		{
+			if ((uint32_t)(nowMs - s_deadMemory[i].sinceMs) > (uint32_t)(nowMs - s_deadMemory[slot].sinceMs))
+			{
+				slot = i;
+			}
+		}
+	}
+
+	s_deadMemory[slot].freq = freq;
+	s_deadMemory[slot].sinceMs = nowMs;
 }
 
-bool scanInsightDeadIsRemembered(int32_t freq)
+bool scanInsightDeadIsRemembered(int32_t freq, uint32_t nowMs)
 {
 	for (int i = 0; i < SCAN_INSIGHT_DEAD_MEMORY; i++)
 	{
-		if (s_deadMemory[i] == freq)
+		if ((s_deadMemory[i].freq == freq) && deadEntryLive(i, nowMs))
 		{
-			return (freq != 0);
+			return true;
 		}
 	}
 
 	return false;
 }
 
-void scanInsightGetLive(scanInsightLive_t *live)
+void scanInsightGetLive(scanInsightLive_t *live, uint32_t nowMs)
 {
 	*live = s_live;
 	live->floorUpper = (uint8_t)(s_floorsSeeded ? ((s_floorUpper.q8 >> 8) & 0xFF) : 0);
 	live->floorLower = (uint8_t)(s_floorsSeeded ? ((s_floorLower.q8 >> 8) & 0xFF) : 0);
+	live->deadRunMs = s_deadWindow.runMs;
+	live->deadSamples = s_deadWindow.samples;
+	live->deadLiftPeak = (int8_t)s_deadWindow.liftPeak;
+	live->deadLiftMean = roundedMean(s_deadWindow.liftSum, (int32_t)s_deadWindow.samples);
+	live->deadRemembered = 0;
+
+	for (int i = 0; i < SCAN_INSIGHT_DEAD_MEMORY; i++)
+	{
+		if (deadEntryLive(i, nowMs))
+		{
+			live->deadRemembered++;
+		}
+	}
 }
 
 #endif /* ENABLE_SCAN_INSIGHT */

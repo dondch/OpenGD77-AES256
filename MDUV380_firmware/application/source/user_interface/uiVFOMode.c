@@ -5599,8 +5599,8 @@ static bool scanLookAsideSample(bool centreLifted)
  * Syllables last far longer, and each sample is two register reads. */
 #define SCAN_DEAD_CARRIER_SAMPLE_TICKS  20
 
-/* One sample of the carrier the scan is held on. True once it has read unmodulated for
- * the whole window. A failed read proves nothing, so it starts the window again. */
+/* One sample of the carrier the scan is held on. True at the end of a window in which
+ * it read as unmodulated. A failed read proves nothing, so it starts the window again. */
 static bool scanDeadCarrierSample(void)
 {
 	uint8_t modulation = 0;
@@ -5866,7 +5866,7 @@ static void scanning(void)
 
 		if (scanDeadCarrierSample())
 		{
-			scanInsightDeadRemember((int32_t)currentChannelData->rxFreq);
+			scanInsightDeadRemember((int32_t)currentChannelData->rxFreq, ticksGetMillis());
 			uiDataGlobal.Scan.timer.timeout = 0;
 		}
 	}
@@ -5989,7 +5989,7 @@ static void scanning(void)
 					.direction = uiDataGlobal.Scan.direction
 				};
 				int32_t nextFreq = 0;
-				scanInsightVisit_t visit = scanInsightNext((int32_t)currentChannelData->rxFreq, &range, &nextFreq);
+				scanInsightVisit_t visit = scanInsightNext((int32_t)currentChannelData->rxFreq, &range, ticksGetMillis(), &nextFreq);
 
 				scanLookAsideRetune(nextFreq - (int32_t)currentChannelData->rxFreq);
 
@@ -6065,7 +6065,7 @@ static void scanning(void)
 			}
 
 #if defined(ENABLE_SCAN_INSIGHT)
-			if (scanInsightDeadIsRemembered((int32_t)currentChannelData->rxFreq))
+			if (scanInsightDeadIsRemembered((int32_t)currentChannelData->rxFreq, ticksGetMillis()))
 			{
 				uiDataGlobal.Scan.timer.timeout = SCAN_SKIP_CHANNEL_INTERVAL;
 			}

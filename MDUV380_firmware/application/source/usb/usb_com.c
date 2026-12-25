@@ -1767,20 +1767,25 @@ static void cpsHandleCommand(void)
 			//   floors and forget its dead carriers, so a run measures one setting:
 			//     [3]=enable bits (bit0 neighbour look-aside, bit1 dead-carrier skip),
 			//     [4]=neighbour margin (0 = keep), [5..6]=dead window ms BE (0 = keep),
-			//     [7]=dead margin (0xFF = keep).
+			//     [7]=dead mean limit (0xFF = keep), [8]=dead peak limit (0xFF = keep),
+			//     [9..10]=dead memory expiry s BE (0 = never forget, 0xFFFF = keep).
 			//   Action 2: [3]=n (1..4), [4..]=n x (rssi, unmodulated reading), rssi
 			//     strictly rising. A table that is not is ignored.
-			//   Reply, 45 bytes:
-			//     [0]=cmd [1]=0xB9 [2]=enable bits [3]=neighbour margin
-			//     [4..5]=dead window ms BE [6]=dead margin
-			//     [7]=upper meter floor [8]=lower meter floor (0 = not learned yet)
-			//     [9]=last upper reading [10]=last lower reading
-			//     [11]=rssi [12]=modulation of the last dead-carrier sample
-			//     [13]=the baseline it was judged against (0 = rssi outside the table)
-			//     [14..15]=unmodulated run so far, ms BE
-			//     [16]=n table points [17..24]=4 x (rssi, unmodulated reading)
-			//     [25..28]=steps the look-aside planned [29..32]=centres kept for a dwell
-			//     [33..36]=visits up [37..40]=visits down [41..44]=dead-carrier skips,
+			//   Reply, 55 bytes. "Lift" is modulation minus baseline, a signed byte:
+			//     [0]=cmd [1]=0xB9 [2]=layout version (2: this one)
+			//     [3]=enable bits [4]=neighbour margin [5..6]=dead window ms BE
+			//     [7]=dead mean limit [8]=dead peak limit [9..10]=dead memory expiry s BE
+			//     [11]=upper meter floor [12]=lower meter floor (0 = not learned yet)
+			//     [13]=last upper reading [14]=last lower reading
+			//     [15]=rssi [16]=modulation of the last dead-carrier sample
+			//     [17]=the baseline it was judged against (0 = rssi outside the table)
+			//     the window being gathered: [18..19]=its length so far, ms BE,
+			//     [20]=samples (stops at 255) [21]=mean lift [22]=peak lift
+			//     the last window that ran to its end: [23]=mean lift [24]=peak lift
+			//     [25]=dead carriers remembered and not yet expired
+			//     [26]=n table points [27..34]=4 x (rssi, unmodulated reading)
+			//     [35..38]=steps the look-aside planned [39..42]=centres kept for a dwell
+			//     [43..46]=visits up [47..50]=visits down [51..54]=dead-carrier skips,
 			//     all BE.
 			{
 				scanInsightLive_t live;
@@ -1788,6 +1793,8 @@ static void cpsHandleCommand(void)
 
 				if (com_requestbuffer[2] == 1)
 				{
+					uint16_t expiry = (uint16_t)((com_requestbuffer[9] << 8) | com_requestbuffer[10]);
+
 					scanInsightEnable = (com_requestbuffer[3] & (SCAN_INSIGHT_NEIGHBOUR | SCAN_INSIGHT_DEAD_CARRIER));
 					if (com_requestbuffer[4] != 0)
 					{
@@ -1799,7 +1806,15 @@ static void cpsHandleCommand(void)
 					}
 					if (com_requestbuffer[7] != 0xFF)
 					{
-						scanInsightDeadMargin = com_requestbuffer[7];
+						scanInsightDeadMeanLimit = com_requestbuffer[7];
+					}
+					if (com_requestbuffer[8] != 0xFF)
+					{
+						scanInsightDeadPeakLimit = com_requestbuffer[8];
+					}
+					if (expiry != 0xFFFF)
+					{
+						scanInsightDeadExpirySeconds = expiry;
 					}
 					scanInsightScanStart();
 					scanInsightCountersReset();
@@ -1825,31 +1840,41 @@ static void cpsHandleCommand(void)
 					}
 				}
 
-				scanInsightGetLive(&live);
+				scanInsightGetLive(&live, ticksGetMillis());
 
 				usbComSendBuf[0] = com_requestbuffer[0];
 				usbComSendBuf[1] = 0xB9;
-				usbComSendBuf[2] = scanInsightEnable;
-				usbComSendBuf[3] = scanInsightNeighbourMargin;
-				usbComSendBuf[4] = (uint8_t)((scanInsightDeadWindowMs >> 8) & 0xFF);
-				usbComSendBuf[5] = (uint8_t)(scanInsightDeadWindowMs & 0xFF);
-				usbComSendBuf[6] = scanInsightDeadMargin;
-				usbComSendBuf[7] = live.floorUpper;
-				usbComSendBuf[8] = live.floorLower;
-				usbComSendBuf[9] = live.lastUpper;
-				usbComSendBuf[10] = live.lastLower;
-				usbComSendBuf[11] = live.lastRssi;
-				usbComSendBuf[12] = live.lastModulation;
-				usbComSendBuf[13] = live.lastBaseline;
-				usbComSendBuf[14] = (uint8_t)((live.deadRunMs >> 8) & 0xFF);
-				usbComSendBuf[15] = (uint8_t)(live.deadRunMs & 0xFF);
-				usbComSendBuf[16] = scanInsightBaselineCount;
+				usbComSendBuf[2] = 2;
+				usbComSendBuf[3] = scanInsightEnable;
+				usbComSendBuf[4] = scanInsightNeighbourMargin;
+				usbComSendBuf[5] = (uint8_t)((scanInsightDeadWindowMs >> 8) & 0xFF);
+				usbComSendBuf[6] = (uint8_t)(scanInsightDeadWindowMs & 0xFF);
+				usbComSendBuf[7] = scanInsightDeadMeanLimit;
+				usbComSendBuf[8] = scanInsightDeadPeakLimit;
+				usbComSendBuf[9] = (uint8_t)((scanInsightDeadExpirySeconds >> 8) & 0xFF);
+				usbComSendBuf[10] = (uint8_t)(scanInsightDeadExpirySeconds & 0xFF);
+				usbComSendBuf[11] = live.floorUpper;
+				usbComSendBuf[12] = live.floorLower;
+				usbComSendBuf[13] = live.lastUpper;
+				usbComSendBuf[14] = live.lastLower;
+				usbComSendBuf[15] = live.lastRssi;
+				usbComSendBuf[16] = live.lastModulation;
+				usbComSendBuf[17] = live.lastBaseline;
+				usbComSendBuf[18] = (uint8_t)((live.deadRunMs >> 8) & 0xFF);
+				usbComSendBuf[19] = (uint8_t)(live.deadRunMs & 0xFF);
+				usbComSendBuf[20] = (uint8_t)((live.deadSamples > 255) ? 255 : live.deadSamples);
+				usbComSendBuf[21] = (uint8_t)live.deadLiftMean;
+				usbComSendBuf[22] = (uint8_t)live.deadLiftPeak;
+				usbComSendBuf[23] = (uint8_t)live.deadLastMean;
+				usbComSendBuf[24] = (uint8_t)live.deadLastPeak;
+				usbComSendBuf[25] = live.deadRemembered;
+				usbComSendBuf[26] = scanInsightBaselineCount;
 				for (int i = 0; i < SCAN_INSIGHT_BASELINE_POINTS; i++)
 				{
 					bool used = (i < scanInsightBaselineCount);
 
-					usbComSendBuf[17 + (i * 2)] = (used ? scanInsightBaseline[i].rssi : 0);
-					usbComSendBuf[18 + (i * 2)] = (used ? scanInsightBaseline[i].baseline : 0);
+					usbComSendBuf[27 + (i * 2)] = (used ? scanInsightBaseline[i].rssi : 0);
+					usbComSendBuf[28 + (i * 2)] = (used ? scanInsightBaseline[i].baseline : 0);
 				}
 
 				counters[0] = scanInsightStepsTotal;
@@ -1859,14 +1884,14 @@ static void cpsHandleCommand(void)
 				counters[4] = scanInsightDeadSkips;
 				for (int i = 0; i < 5; i++)
 				{
-					usbComSendBuf[25 + (i * 4)] = (uint8_t)((counters[i] >> 24) & 0xFF);
-					usbComSendBuf[26 + (i * 4)] = (uint8_t)((counters[i] >> 16) & 0xFF);
-					usbComSendBuf[27 + (i * 4)] = (uint8_t)((counters[i] >> 8) & 0xFF);
-					usbComSendBuf[28 + (i * 4)] = (uint8_t)(counters[i] & 0xFF);
+					usbComSendBuf[35 + (i * 4)] = (uint8_t)((counters[i] >> 24) & 0xFF);
+					usbComSendBuf[36 + (i * 4)] = (uint8_t)((counters[i] >> 16) & 0xFF);
+					usbComSendBuf[37 + (i * 4)] = (uint8_t)((counters[i] >> 8) & 0xFF);
+					usbComSendBuf[38 + (i * 4)] = (uint8_t)(counters[i] & 0xFF);
 				}
 
 				hasToReply = true;
-				replyLength = 45;
+				replyLength = 55;
 			}
 			return;   /* NOT break -- see above */
 #endif

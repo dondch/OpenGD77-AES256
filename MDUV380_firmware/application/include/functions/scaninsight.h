@@ -9,9 +9,9 @@
  *    decides that a signal is there, and it is never what stops the scan.
  *
  * 2. Dead-carrier skip. Register 0x22 hi rises with FM deviation on a strong carrier.
- *    A carrier the scan has stopped on that stays at its unmodulated reading for a whole
- *    window is a dead carrier or an internal spur: the scan moves on and remembers the
- *    frequency until the scan ends.
+ *    A carrier the scan has stopped on whose reading stays near its unmodulated baseline
+ *    for a whole window is a dead carrier or an internal spur: the scan moves on and
+ *    remembers the frequency for a while.
  *
  * Pure arithmetic, like scanreject.c: the caller takes the readings and passes them in.
  * Compiles to nothing without ENABLE_SCAN_INSIGHT.
@@ -36,13 +36,26 @@
  * one costs a signal, so this sits at the low end, as SCAN_REJECT_DEFAULT_MARGIN does. */
 #define SCAN_INSIGHT_DEFAULT_NEIGHBOUR_MARGIN  8
 
-/* Speech has pauses. The carrier must read unmodulated for this long without a break. */
-#define SCAN_INSIGHT_DEFAULT_DEAD_WINDOW_MS  1500
+/* The modulation reading of an unmodulated carrier is noisy sample to sample. MEASURED
+ * with the scan held, 120 samples each, as lift over the table's baseline:
+ *
+ *   unmodulated, RSSI 0x40..0x41     -1 .. +12, mean about +4.5, never 3 samples in a
+ *                                    row at or under the baseline
+ *   FM 1 kHz tone, 2.5 kHz deviation   +15 .. +16
+ *   FM 300 Hz tone, 2.5 kHz deviation  +15 .. +23
+ *
+ * So no single sample can be judged, but a window can: its mean separates the two, and
+ * one sample past the peak limit is enough to say something is modulating the carrier.
+ * A window is dead when every sample could be judged, none lifted past the peak limit,
+ * and the mean lift is at or under the mean limit. */
+#define SCAN_INSIGHT_DEFAULT_DEAD_WINDOW_MS   2000
+#define SCAN_INSIGHT_DEFAULT_DEAD_MEAN_LIMIT  7
+#define SCAN_INSIGHT_DEFAULT_DEAD_PEAK_LIMIT  13
 
-/* Counts above the unmodulated baseline that still count as unmodulated. The reading
- * rises ~5 counts per kHz of deviation, and one count of RSSI jitter moves the
- * interpolated baseline by up to 2. */
-#define SCAN_INSIGHT_DEFAULT_DEAD_MARGIN  2
+/* A station that sat silent for one window (a repeater tail, a long pause) looks dead
+ * too, so a remembered frequency is forgotten after this long. 0 = keep it until the
+ * scan ends. */
+#define SCAN_INSIGHT_DEFAULT_DEAD_EXPIRY_SECONDS  120
 
 #define SCAN_INSIGHT_BASELINE_POINTS  4
 #define SCAN_INSIGHT_DEAD_MEMORY      8
@@ -60,7 +73,9 @@ typedef struct
 extern uint8_t  scanInsightEnable;            // SCAN_INSIGHT_NEIGHBOUR | SCAN_INSIGHT_DEAD_CARRIER
 extern uint8_t  scanInsightNeighbourMargin;
 extern uint16_t scanInsightDeadWindowMs;
-extern uint8_t  scanInsightDeadMargin;
+extern uint8_t  scanInsightDeadMeanLimit;
+extern uint8_t  scanInsightDeadPeakLimit;
+extern uint16_t scanInsightDeadExpirySeconds;
 extern scanInsightBaselinePoint_t scanInsightBaseline[SCAN_INSIGHT_BASELINE_POINTS];
 extern uint8_t  scanInsightBaselineCount;
 
@@ -94,7 +109,13 @@ typedef struct
 	uint8_t  lastRssi;
 	uint8_t  lastModulation;
 	uint8_t  lastBaseline;   // 0 when lastRssi was outside the table
-	uint16_t deadRunMs;
+	uint16_t deadRunMs;      // the window being gathered: its length so far,
+	uint16_t deadSamples;    // its samples,
+	int8_t   deadLiftMean;   // their mean lift over the baseline, rounded,
+	int8_t   deadLiftPeak;   // and the largest
+	int8_t   deadLastMean;   // the same two for the last window that ran to its end
+	int8_t   deadLastPeak;
+	uint8_t  deadRemembered; // frequencies remembered and not yet expired
 } scanInsightLive_t;
 
 /* A scan begins: forget the walk, both meter floors and the dead-carrier memory. */
@@ -103,8 +124,9 @@ void scanInsightCountersReset(void);
 
 /* Step boundary. `tunedFreq` is where the radio is now. If it is not where the last call
  * sent it (scan start, a manual step), the walk restarts from there. Returns what the
- * next tune is and writes its frequency. */
-scanInsightVisit_t scanInsightNext(int32_t tunedFreq, const scanInsightRange_t *range, int32_t *nextFreq);
+ * next tune is and writes its frequency. `nowMs` is any free-running millisecond clock:
+ * it ages the remembered dead carriers, which are not paid a visit. */
+scanInsightVisit_t scanInsightNext(int32_t tunedFreq, const scanInsightRange_t *range, uint32_t nowMs, int32_t *nextFreq);
 
 /* Once per centre, at the fast reject's sample point. `centreLifted` is the fast reject's
  * verdict on the centre's own RSSI. Returns true when the dwell should run on the centre
@@ -117,15 +139,16 @@ bool scanInsightLookAside(bool readOk, uint8_t upper, uint8_t lower, bool centre
 bool scanInsightBaselineFor(uint8_t rssi, uint8_t *baseline);
 
 /* While the scan is held on a signal: one modulation sample, `elapsedMs` after the last.
- * True once the carrier has read unmodulated for the whole window. Any sample that is
- * modulated, or too weak or too strong to judge, starts the window again. */
+ * True at the end of a window that was dead. A sample past the peak limit, or one too
+ * weak or too strong to judge, starts the window again, and so does a window whose mean
+ * was too high. The caller restarts it after a failed read. */
 bool scanInsightDeadSample(uint8_t rssi, uint8_t modulation, uint16_t elapsedMs);
 void scanInsightDeadRestart(void);
 
-void scanInsightDeadRemember(int32_t freq);
-bool scanInsightDeadIsRemembered(int32_t freq);
+void scanInsightDeadRemember(int32_t freq, uint32_t nowMs);
+bool scanInsightDeadIsRemembered(int32_t freq, uint32_t nowMs);
 
-void scanInsightGetLive(scanInsightLive_t *live);
+void scanInsightGetLive(scanInsightLive_t *live, uint32_t nowMs);
 
 #endif /* ENABLE_SCAN_INSIGHT */
 
