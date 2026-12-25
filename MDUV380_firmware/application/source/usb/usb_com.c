@@ -52,6 +52,9 @@
 #include "functions/featureArena.h" /* the probe's sample buffer */
 #include "functions/scanreject.h" /* the fast reject (CPS 0xAE) */
 #endif
+#if defined(ENABLE_SIGNAL_INFO) && defined(ENABLE_KEY_INJECTION)
+#include "hardware/AT1846S.h"   /* the receive readouts (CPS 0xB8) */
+#endif
 #include "interfaces/gps.h"
 
 //#define DEBUG_POSITION 1
@@ -1600,6 +1603,29 @@ static void cpsHandleCommand(void)
 				replyLength = 11;
 			}
 			return;   /* NOT break -- see above */
+#if defined(ENABLE_SIGNAL_INFO) && defined(ENABLE_KEY_INJECTION)
+		case 0xB8: // DEV: one AT1846sReadRxReadouts() call, as the signal detail screen sees it.
+			//   Reply: [cmd, 0xB8, ok, freqOffsetHz hi, lo, neighbourUpper, neighbourLower,
+			//   modulation, gainWord hi, lo, pllLocked]. ok = 0: a read failed.
+			{
+				AT1846sRxReadouts_t readouts = { 0 };
+
+				usbComSendBuf[0] = com_requestbuffer[0];
+				usbComSendBuf[1] = 0xB8;
+				usbComSendBuf[2] = (AT1846sReadRxReadouts(&readouts) ? 1 : 0);
+				usbComSendBuf[3] = (uint8_t)(readouts.freqOffsetHz >> 8);
+				usbComSendBuf[4] = (uint8_t)(readouts.freqOffsetHz & 0xFF);
+				usbComSendBuf[5] = readouts.neighbourUpper;
+				usbComSendBuf[6] = readouts.neighbourLower;
+				usbComSendBuf[7] = readouts.modulation;
+				usbComSendBuf[8] = (uint8_t)(readouts.gainWord >> 8);
+				usbComSendBuf[9] = (uint8_t)(readouts.gainWord & 0xFF);
+				usbComSendBuf[10] = (readouts.pllLocked ? 1 : 0);
+				hasToReply = true;
+				replyLength = 11;
+			}
+			return;   /* NOT break -- see above */
+#endif
 		case 0xB2: // DEV: dump a run of AT1846S registers from one page, atomically.
 			//   [2]=page (the value written to 0x7F), [3]=first, [4]=count.
 			//   Reply: [cmd, 0xB2, page, first, n, n x (hi, lo)]. n < count means a
