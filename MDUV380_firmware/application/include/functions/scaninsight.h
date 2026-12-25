@@ -189,12 +189,38 @@ void scanInsightGetLive(scanInsightLive_t *live, uint32_t nowMs);
  * from the sweep's own samples, which are taken at one instant after the retune, so a
  * reading that has not finished settling is compared with a floor that had not either. */
 
-/* Trace counts per count of meter lift, as a fraction. MEASURED with settled readings: a
- * carrier that lifts in-channel RSSI by 14 lifts a meter by 15..20, so the true figure is
- * somewhere in 0.7..0.95. It is left at 1 until it is measured at the sweep's own sample
- * time, where the meters may be less settled than RSSI. */
-#define SWEEP_INSIGHT_LIFT_NUM  1
-#define SWEEP_INSIGHT_LIFT_DEN  1
+/* Meter lift to RSSI lift is not one slope, and not the same for the two meters. MEASURED
+ * 2026-12-26 at the sweep's own sample point (about 4 ms after the retune, rssi_ct_u = 1),
+ * two ways that agree: with the settle probe at eight carrier levels, and in the running
+ * sweep by putting a carrier on a slot of each kind with the look-aside off and on.
+ *
+ *   carrier's RSSI lift      5    8   13   15   24   28   31
+ *   upper meter lift         4    8   12   16   19   22   25
+ *   lower meter lift         1    4    8   12   15   19   22
+ *
+ * The upper meter follows RSSI one for one up to a lift of about 16. Above that RSSI steps
+ * up by about 6 at this sample point (it reads the same settled; the AGC has just changed
+ * gain) and the meters do not. The lower meter is slower than the upper one and reads
+ * about 4 low throughout.
+ *
+ * On noise all three kinds of slot already sat at the same level (median 43 each); the
+ * lower curve's first segment also brings that meter's spread (sd 1.7) up to RSSI's (2.6).
+ *
+ * The lower meter is still rising fast at this sample point, so at strong levels its lift
+ * varied by 2 to 3 counts between runs (12.5 and 17 one day, 12.9 and 14.6 the next, for
+ * the same two carriers). Its curve is steep there and is fitted between the runs; expect
+ * a strong carrier on a lower-meter slot to show within about 2 of its RSSI level.
+ *
+ * Each curve is (meter lift, RSSI lift) points joined by straight lines, from the origin.
+ * Below zero the first segment is continued, past the last point the slope is 1. */
+typedef enum
+{
+	SWEEP_INSIGHT_METER_LOWER = 0,
+	SWEEP_INSIGHT_METER_UPPER
+} sweepInsightMeter_t;
+
+#define SWEEP_INSIGHT_CURVE_UPPER  { { 8, 8 }, { 16, 16 }, { 19, 24 }, { 26, 32 } }
+#define SWEEP_INSIGHT_CURVE_LOWER  { { 4, 6 }, { 8, 12 }, { 12, 19 }, { 14, 25 }, { 22, 32 } }
 
 /* A reading this far above its floor does not teach the floor, as in the scan. */
 #define SWEEP_INSIGHT_FLOOR_MARGIN  8
@@ -234,7 +260,7 @@ sweepInsightPlan_t sweepInsightPlan(int32_t nextSlot, int32_t slotCount, int32_t
 uint8_t sweepInsightFills(const sweepInsightPlan_t *plan, bool readOk, uint8_t rssi, uint8_t upper, uint8_t lower, sweepInsightFill_t fills[3]);
 
 /* A meter reading on the RSSI register's scale. */
-uint8_t sweepInsightSlotLevel(uint8_t rssiFloor, uint8_t meter, uint8_t meterFloor);
+uint8_t sweepInsightSlotLevel(uint8_t rssiFloor, uint8_t meter, uint8_t meterFloor, sweepInsightMeter_t which);
 
 /* A sample the sweep took without the look-aside: counted, so the two can be compared. */
 void sweepInsightCountPlain(void);

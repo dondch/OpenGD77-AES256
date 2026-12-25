@@ -128,11 +128,21 @@ static void testOtherSpacingIsOneSlotPerRetune(void)
 
 static void testConversion(void)
 {
-    check(sweepInsightSlotLevel(50, 33, 33) == 50, "a meter on its floor gives the RSSI floor");
-    check(sweepInsightSlotLevel(50, 48, 33) == 65, "a meter 15 above its floor gives the RSSI floor + 15");
-    check(sweepInsightSlotLevel(50, 17, 20) == 47, "a meter 3 under its floor gives the RSSI floor - 3");
-    check(sweepInsightSlotLevel(250, 60, 20) == 255, "the level stops at 255");
-    check(sweepInsightSlotLevel(2, 10, 33) == 0, "and at 0");
+#define UP(lift)  sweepInsightSlotLevel(50, (uint8_t)(33 + (lift)), 33, SWEEP_INSIGHT_METER_UPPER)
+#define LO(lift)  sweepInsightSlotLevel(50, (uint8_t)(20 + (lift)), 20, SWEEP_INSIGHT_METER_LOWER)
+    check(UP(0) == 50 && LO(0) == 50, "either meter on its floor gives the RSSI floor");
+    check(UP(8) == 58 && UP(15) == 65 && UP(16) == 66, "upper meter: one for one up to a lift of 16");
+    check(UP(19) == 74 && UP(26) == 82, "upper meter: +19 shows +24 and +26 shows +32, where RSSI has stepped up");
+    check(UP(30) == 86, "upper meter: slope 1 past the last measured point");
+    check(UP(-3) == 47, "upper meter: 3 under its floor gives the RSSI floor - 3");
+    check(LO(4) == 56 && LO(8) == 62 && LO(12) == 69, "lower meter: +4, +8, +12 show +6, +12, +19");
+    check(LO(10) == 65, "lower meter: between points it is a straight line (+10 shows +15)");
+    check(LO(14) == 75 && LO(22) == 82 && LO(25) == 85, "lower meter: +14 shows +25, +22 shows +32, then slope 1");
+    check(LO(-4) == 44, "lower meter: under its floor the first segment is continued");
+    check(sweepInsightSlotLevel(250, 60, 20, SWEEP_INSIGHT_METER_LOWER) == 255, "the level stops at 255");
+    check(sweepInsightSlotLevel(2, 10, 33, SWEEP_INSIGHT_METER_UPPER) == 0, "and at 0");
+#undef UP
+#undef LO
 }
 
 static void testQuietMetersGiveTheRssiFloor(void)
@@ -158,7 +168,7 @@ static void testNeighbourCarrierLandsOnItsOwnSlot(void)
 
     learnQuietFloors();
     sweepInsightFills(&plan, true, RSSI_QUIET, UP_QUIET, LO_QUIET + 15, fills);
-    check(fills[0].level == RSSI_QUIET + 15 && fills[0].slot == 30 && fills[2].level == RSSI_QUIET, "lower meter +15: slot 30, 12.5 kHz below the tune, reads floor + 15");
+    check(fills[0].level == RSSI_QUIET + 25 && fills[0].slot == 30 && fills[2].level == RSSI_QUIET, "lower meter +15: slot 30, 12.5 kHz below the tune, reads floor + 25 on its own curve");
 }
 
 static void testFailedReadFillsWithTheFloor(void)

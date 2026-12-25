@@ -508,9 +508,45 @@ sweepInsightPlan_t sweepInsightPlan(int32_t nextSlot, int32_t slotCount, int32_t
 	return plan;
 }
 
-uint8_t sweepInsightSlotLevel(uint8_t rssiFloor, uint8_t meter, uint8_t meterFloor)
+typedef struct
 {
-	int32_t lift = (((int32_t)meter - (int32_t)meterFloor) * SWEEP_INSIGHT_LIFT_NUM) / SWEEP_INSIGHT_LIFT_DEN;
+	int8_t meter;
+	int8_t rssi;
+} sweepInsightCurvePoint_t;
+
+static const sweepInsightCurvePoint_t SWEEP_CURVE_UPPER[] = SWEEP_INSIGHT_CURVE_UPPER;
+static const sweepInsightCurvePoint_t SWEEP_CURVE_LOWER[] = SWEEP_INSIGHT_CURVE_LOWER;
+
+static int32_t sweepCurve(const sweepInsightCurvePoint_t *curve, int points, int32_t meterLift)
+{
+	int32_t x0 = 0;
+	int32_t y0 = 0;
+
+	if (meterLift <= 0)
+	{
+		return ((meterLift * curve[0].rssi) / curve[0].meter);
+	}
+
+	for (int i = 0; i < points; i++)
+	{
+		if (meterLift <= curve[i].meter)
+		{
+			return (y0 + (((meterLift - x0) * (curve[i].rssi - y0)) / (curve[i].meter - x0)));
+		}
+
+		x0 = curve[i].meter;
+		y0 = curve[i].rssi;
+	}
+
+	return (y0 + (meterLift - x0));
+}
+
+uint8_t sweepInsightSlotLevel(uint8_t rssiFloor, uint8_t meter, uint8_t meterFloor, sweepInsightMeter_t which)
+{
+	int32_t meterLift = ((int32_t)meter - (int32_t)meterFloor);
+	int32_t lift = ((which == SWEEP_INSIGHT_METER_UPPER)
+			? sweepCurve(SWEEP_CURVE_UPPER, (int)(sizeof(SWEEP_CURVE_UPPER) / sizeof(SWEEP_CURVE_UPPER[0])), meterLift)
+			: sweepCurve(SWEEP_CURVE_LOWER, (int)(sizeof(SWEEP_CURVE_LOWER) / sizeof(SWEEP_CURVE_LOWER[0])), meterLift));
 	int32_t level = ((int32_t)rssiFloor + lift);
 
 	return (uint8_t)((level < 0) ? 0 : ((level > 255) ? 255 : level));
@@ -546,7 +582,7 @@ uint8_t sweepInsightFills(const sweepInsightPlan_t *plan, bool readOk, uint8_t r
 	if (plan->lower)
 	{
 		fills[count].slot = (int16_t)(plan->centre - 1);
-		fills[count].level = (readOk ? sweepInsightSlotLevel(rssiFloor, lower, (uint8_t)(s_sweepFloorLower.q8 >> 8)) : rssiFloor);
+		fills[count].level = (readOk ? sweepInsightSlotLevel(rssiFloor, lower, (uint8_t)(s_sweepFloorLower.q8 >> 8), SWEEP_INSIGHT_METER_LOWER) : rssiFloor);
 		count++;
 	}
 
@@ -557,7 +593,7 @@ uint8_t sweepInsightFills(const sweepInsightPlan_t *plan, bool readOk, uint8_t r
 	if (plan->upper)
 	{
 		fills[count].slot = (int16_t)(plan->centre + 1);
-		fills[count].level = (readOk ? sweepInsightSlotLevel(rssiFloor, upper, (uint8_t)(s_sweepFloorUpper.q8 >> 8)) : rssiFloor);
+		fills[count].level = (readOk ? sweepInsightSlotLevel(rssiFloor, upper, (uint8_t)(s_sweepFloorUpper.q8 >> 8), SWEEP_INSIGHT_METER_UPPER) : rssiFloor);
 		count++;
 	}
 
