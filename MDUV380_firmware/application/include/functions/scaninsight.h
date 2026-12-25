@@ -144,11 +144,13 @@ bool scanInsightBaselineFor(uint8_t rssi, uint8_t *baseline);
 /* While the scan is held on a signal: one modulation sample, `elapsedMs` after the last.
  * True at the end of a window that was dead.
  *
- * A sample past the peak limit, or a whole window whose mean was too high, means the
- * carrier has been heard: from then on it is never called dead, however long it stays
- * quiet, until scanInsightDeadRestart() says the scan is on a new carrier. Without that a
- * station pausing for one window, with only its sub-audible tone up, was skipped and then
- * avoided for the whole expiry time (seen on the bench with a 100 Hz tone at 0.6 kHz).
+ * Each window runs to its end. Dead needs a mean at or under the mean limit and no sample
+ * past the peak limit. A window with a higher mean, or with several samples past the peak
+ * limit, means the carrier has been heard: from then on it is never called dead, however
+ * long it stays quiet, until scanInsightDeadRestart() says the scan is on a new carrier.
+ * Without that a station pausing for one window, with only its sub-audible tone up, was
+ * skipped and then avoided for the whole expiry time (seen on the bench with a 100 Hz tone
+ * at 0.6 kHz). One or two stray samples past the peak limit decide nothing.
  *
  * A sample too weak or too strong to judge only starts the window again. */
 bool scanInsightDeadSample(uint8_t rssi, uint8_t modulation, uint16_t elapsedMs);

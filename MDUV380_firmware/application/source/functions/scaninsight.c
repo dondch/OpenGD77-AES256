@@ -73,8 +73,14 @@ static struct
 	uint16_t samples;
 	int32_t  liftSum;
 	int16_t  liftPeak;
+	uint8_t  overPeak;   // samples past the peak limit in this window (stops at 255)
 	bool     heard;      // this carrier has shown modulation since the scan stopped on it
 } s_deadWindow;
+
+/* An unmodulated carrier does throw the odd sample past the peak limit (seen on the bench:
+ * one in a few hundred), and speech throws them constantly. So one or two in a window
+ * prove nothing either way; this many mean the carrier is modulated. */
+#define SCAN_INSIGHT_DEAD_HEARD_SPIKES  3
 
 static scanInsightLive_t s_live;
 
@@ -292,6 +298,7 @@ void scanInsightDeadRestart(void)
 
 void scanInsightDeadWindowReset(void)
 {
+	s_deadWindow.overPeak = 0;
 	s_deadWindow.runMs = 0;
 	s_deadWindow.samples = 0;
 	s_deadWindow.liftSum = 0;
@@ -315,15 +322,15 @@ bool scanInsightDeadSample(uint8_t rssi, uint8_t modulation, uint16_t elapsedMs)
 
 	/* A station that has been heard and then goes quiet is pausing, not dead. Only a
 	 * carrier that has shown nothing since the scan stopped on it can be skipped. */
-	if (judged && (lift > (int16_t)scanInsightDeadPeakLimit))
-	{
-		s_deadWindow.heard = true;
-	}
-
 	if ((judged == false) || s_deadWindow.heard)
 	{
 		scanInsightDeadWindowReset();
 		return false;
+	}
+
+	if ((lift > (int16_t)scanInsightDeadPeakLimit) && (s_deadWindow.overPeak < 255U))
+	{
+		s_deadWindow.overPeak++;
 	}
 
 	/* The first sample opens the window. Time counts from it, not to it. */
@@ -346,14 +353,16 @@ bool scanInsightDeadSample(uint8_t rssi, uint8_t modulation, uint16_t elapsedMs)
 		return false;
 	}
 
-	/* A whole window with no sample past the peak limit. Its mean decides, and either
-	 * way the next sample opens a new window. */
+	/* A whole window. Dead: a low mean and nothing past the peak limit. Heard: a high
+	 * mean, or several samples past the peak limit. One or two stray samples with a low
+	 * mean settle nothing, and the next window gets to decide. */
 	{
-		bool dead = (s_deadWindow.liftSum <= ((int32_t)scanInsightDeadMeanLimit * (int32_t)s_deadWindow.samples));
+		bool lowMean = (s_deadWindow.liftSum <= ((int32_t)scanInsightDeadMeanLimit * (int32_t)s_deadWindow.samples));
+		bool dead = (lowMean && (s_deadWindow.overPeak == 0U));
 
 		s_live.deadLastMean = roundedMean(s_deadWindow.liftSum, (int32_t)s_deadWindow.samples);
-		s_live.deadLastPeak = (int8_t)s_deadWindow.liftPeak;
-		s_deadWindow.heard = (dead == false);
+		s_live.deadLastPeak = (int8_t)((s_deadWindow.liftPeak > 127) ? 127 : s_deadWindow.liftPeak);
+		s_deadWindow.heard = ((lowMean == false) || (s_deadWindow.overPeak >= SCAN_INSIGHT_DEAD_HEARD_SPIKES));
 		scanInsightDeadWindowReset();
 		return dead;
 	}

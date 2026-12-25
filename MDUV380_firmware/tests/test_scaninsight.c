@@ -359,7 +359,12 @@ static void testSpikeRestartsTheWindow(void)
     int early = feed(RSSI_STRONG, withLift(4), 99);
     early += scanInsightDeadSample(RSSI_STRONG, withLift(14), 20) ? 1 : 0;
     check(early == 0, "99 samples at +4 then one at +14: not skipped");
-    check(feed(RSSI_STRONG, withLift(4), 1000) == 0, "and after that spike the carrier has been heard: 20 s of quiet is not skipped");
+    check(feed(RSSI_STRONG, withLift(4), 1000) == 102, "one stray spike decides nothing: the window it spoiled ends, and the next clean one is skipped");
+
+    scanInsightDeadRestart();
+    feed(RSSI_STRONG, withLift(4), 50);
+    feed(RSSI_STRONG, withLift(14), 3);
+    check(feed(RSSI_STRONG, withLift(4), 1000) == 0, "three samples past the peak limit in one window: heard, and 20 s of quiet is not skipped");
     scanInsightDeadRestart();
     check(feed(RSSI_STRONG, withLift(4), 1000) == 101, "on the next carrier the rule starts fresh: skipped at 2000 ms");
 
