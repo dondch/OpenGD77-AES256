@@ -440,4 +440,142 @@ void scanInsightGetLive(scanInsightLive_t *live, uint32_t nowMs)
 	}
 }
 
+/* ---- the VFO sweep ---- */
+
+uint8_t  sweepInsightEnable = 1;
+uint32_t sweepInsightRetunes = 0;
+uint32_t sweepInsightSlotsCentre = 0;
+uint32_t sweepInsightSlotsNeighbour = 0;
+
+/* Not the scan's floors: the sweep holds a different rssi_ct_u and samples at a different
+ * moment after the retune, and a floor is only good against readings taken its own way. */
+static meterFloor_t s_sweepFloorUpper;
+static meterFloor_t s_sweepFloorLower;
+static meterFloor_t s_sweepFloorRssi;
+static bool s_sweepRssiSeeded = false;
+static bool s_sweepMetersSeeded = false;
+static uint8_t s_sweepLast[3];   // upper, lower, rssi
+
+void sweepInsightStart(void)
+{
+	s_sweepRssiSeeded = false;
+	s_sweepMetersSeeded = false;
+	s_sweepFloorUpper.run = 0;
+	s_sweepFloorLower.run = 0;
+	s_sweepFloorRssi.run = 0;
+	sweepInsightRetunes = 0;
+	sweepInsightSlotsCentre = 0;
+	sweepInsightSlotsNeighbour = 0;
+}
+
+sweepInsightPlan_t sweepInsightPlan(int32_t nextSlot, int32_t slotCount, int32_t slotStep)
+{
+	sweepInsightPlan_t plan = { (int16_t)nextSlot, false, false, false };
+	int32_t left = (slotCount - nextSlot);
+
+	if ((sweepInsightEnable == 0) || (slotStep != SCAN_INSIGHT_LOOKASIDE_STEP) || (nextSlot < 0) || (left <= 0))
+	{
+		return plan;
+	}
+
+	plan.lookAside = true;
+
+	if (left >= 3)
+	{
+		plan.centre = (int16_t)(nextSlot + 1);
+		plan.lower = true;
+		plan.upper = true;
+	}
+	else if (left == 2)
+	{
+		plan.upper = true;
+	}
+
+	return plan;
+}
+
+uint8_t sweepInsightSlotLevel(uint8_t rssiFloor, uint8_t meter, uint8_t meterFloor)
+{
+	int32_t lift = (((int32_t)meter - (int32_t)meterFloor) * SWEEP_INSIGHT_LIFT_NUM) / SWEEP_INSIGHT_LIFT_DEN;
+	int32_t level = ((int32_t)rssiFloor + lift);
+
+	return (uint8_t)((level < 0) ? 0 : ((level > 255) ? 255 : level));
+}
+
+void sweepInsightCountPlain(void)
+{
+	sweepInsightRetunes++;
+	sweepInsightSlotsCentre++;
+}
+
+uint8_t sweepInsightFills(const sweepInsightPlan_t *plan, bool readOk, uint8_t rssi, uint8_t upper, uint8_t lower, sweepInsightFill_t fills[3])
+{
+	uint8_t count = 0;
+	uint8_t rssiFloor;
+	bool centreLifted;
+
+	if (s_sweepRssiSeeded == false)
+	{
+		s_sweepFloorRssi.q8 = ((int32_t)rssi) << 8;
+		s_sweepRssiSeeded = true;
+	}
+
+	if (readOk && (s_sweepMetersSeeded == false))
+	{
+		s_sweepFloorUpper.q8 = ((int32_t)upper) << 8;
+		s_sweepFloorLower.q8 = ((int32_t)lower) << 8;
+		s_sweepMetersSeeded = true;
+	}
+
+	rssiFloor = (uint8_t)((s_sweepFloorRssi.q8 >> 8) & 0xFF);
+
+	if (plan->lower)
+	{
+		fills[count].slot = (int16_t)(plan->centre - 1);
+		fills[count].level = (readOk ? sweepInsightSlotLevel(rssiFloor, lower, (uint8_t)(s_sweepFloorLower.q8 >> 8)) : rssiFloor);
+		count++;
+	}
+
+	fills[count].slot = plan->centre;
+	fills[count].level = rssi;
+	count++;
+
+	if (plan->upper)
+	{
+		fills[count].slot = (int16_t)(plan->centre + 1);
+		fills[count].level = (readOk ? sweepInsightSlotLevel(rssiFloor, upper, (uint8_t)(s_sweepFloorUpper.q8 >> 8)) : rssiFloor);
+		count++;
+	}
+
+	sweepInsightRetunes++;
+	sweepInsightSlotsCentre++;
+	sweepInsightSlotsNeighbour += (uint32_t)(count - 1);
+
+	/* The floors learn after the levels are taken, so a level is never measured against a
+	 * floor its own reading has already moved. A carrier on the centre moves the AGC and
+	 * the meters with it: those readings fill their slots but do not teach the floors. */
+	centreLifted = floorLifted(&s_sweepFloorRssi, rssi, SWEEP_INSIGHT_FLOOR_MARGIN, true);
+	s_sweepLast[2] = rssi;
+
+	if (readOk)
+	{
+		(void)floorLifted(&s_sweepFloorUpper, upper, SWEEP_INSIGHT_FLOOR_MARGIN, (centreLifted == false));
+		(void)floorLifted(&s_sweepFloorLower, lower, SWEEP_INSIGHT_FLOOR_MARGIN, (centreLifted == false));
+		s_sweepLast[0] = upper;
+		s_sweepLast[1] = lower;
+	}
+
+	return count;
+}
+
+void sweepInsightGetLive(sweepInsightLive_t *live)
+{
+	live->floorUpper = (uint8_t)(s_sweepMetersSeeded ? ((s_sweepFloorUpper.q8 >> 8) & 0xFF) : 0);
+	live->floorLower = (uint8_t)(s_sweepMetersSeeded ? ((s_sweepFloorLower.q8 >> 8) & 0xFF) : 0);
+	live->floorRssi = (uint8_t)(s_sweepRssiSeeded ? ((s_sweepFloorRssi.q8 >> 8) & 0xFF) : 0);
+	live->lastUpper = s_sweepLast[0];
+	live->lastLower = s_sweepLast[1];
+	live->lastRssi = s_sweepLast[2];
+}
+
 #endif /* ENABLE_SCAN_INSIGHT */

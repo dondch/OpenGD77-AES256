@@ -13,6 +13,9 @@
  *    for a whole window is a dead carrier or an internal spur: the scan moves on and
  *    remembers the frequency for a while.
  *
+ * The VFO sweep uses the same meters to fill three slots of its trace from one retune:
+ * see the sweepInsight* half of this file.
+ *
  * Pure arithmetic, like scanreject.c: the caller takes the readings and passes them in.
  * Compiles to nothing without ENABLE_SCAN_INSIGHT.
  */
@@ -156,6 +159,81 @@ void scanInsightDeadRemember(int32_t freq, uint32_t nowMs);
 bool scanInsightDeadIsRemembered(int32_t freq, uint32_t nowMs);
 
 void scanInsightGetLive(scanInsightLive_t *live, uint32_t nowMs);
+
+/* ---- the same meters in the VFO sweep ----
+ *
+ * Where the sweep measures every 12.5 kHz it tunes every third slot and fills the two it
+ * skipped from the meters, so one retune yields three slots of the trace. A slot is one
+ * measurement position of a pass, numbered 0 .. slotCount-1 from the low edge of the span.
+ *
+ * Unlike the scan, the sweep draws what the meters say, so a derived slot is an estimate:
+ * the meters are not on the RSSI register's scale (they rest near 33 and 20 where RSSI
+ * rests near 50), and a slot's level is its meter's lift over that meter's own running
+ * floor, put on top of the running floor of the centre RSSI. All three floors are learned
+ * from the sweep's own samples, which are taken at one instant after the retune, so a
+ * reading that has not finished settling is compared with a floor that had not either. */
+
+/* Trace counts per count of meter lift, as a fraction. MEASURED with settled readings: a
+ * carrier that lifts in-channel RSSI by 14 lifts a meter by 15..20, so the true figure is
+ * somewhere in 0.7..0.95. It is left at 1 until it is measured at the sweep's own sample
+ * time, where the meters may be less settled than RSSI. */
+#define SWEEP_INSIGHT_LIFT_NUM  1
+#define SWEEP_INSIGHT_LIFT_DEN  1
+
+/* A reading this far above its floor does not teach the floor, as in the scan. */
+#define SWEEP_INSIGHT_FLOOR_MARGIN  8
+
+typedef struct
+{
+	int16_t centre;     // slot to tune
+	bool    lower;      // slot centre-1 is filled from the lower meter
+	bool    upper;      // slot centre+1 is filled from the upper meter
+	bool    lookAside;  // false: the sweep takes this sample exactly as it does without the look-aside
+} sweepInsightPlan_t;
+
+typedef struct
+{
+	int16_t slot;
+	uint8_t level;      // on the RSSI register's scale
+} sweepInsightFill_t;
+
+extern uint8_t  sweepInsightEnable;         // 0 = every slot gets its own retune
+extern uint32_t sweepInsightRetunes;        // samples the sweep has taken
+extern uint32_t sweepInsightSlotsCentre;    // slots filled from the RSSI register
+extern uint32_t sweepInsightSlotsNeighbour; // slots filled from a meter
+
+/* The sweep begins, or a bench run does: forget the floors and zero the counters. */
+void sweepInsightStart(void);
+
+/* The retune for a pass whose next unfilled slot is `nextSlot`. `slotStep` is the distance
+ * between slots in 10 Hz units; anything but 12.5 kHz, or the look-aside switched off,
+ * gives a plan for that one slot. Three slots while three are left in the pass; with two
+ * left the tune goes on the first and the upper meter fills the last, so no plan reaches
+ * outside 0 .. slotCount-1. */
+sweepInsightPlan_t sweepInsightPlan(int32_t nextSlot, int32_t slotCount, int32_t slotStep);
+
+/* The sample for `plan`: writes the slots it fills, lowest first, and returns how many.
+ * `rssi` is the centre's reading; `upper` and `lower` are the meters, read at the same
+ * moment. After a failed read a neighbour slot gets the RSSI floor: nothing was observed. */
+uint8_t sweepInsightFills(const sweepInsightPlan_t *plan, bool readOk, uint8_t rssi, uint8_t upper, uint8_t lower, sweepInsightFill_t fills[3]);
+
+/* A meter reading on the RSSI register's scale. */
+uint8_t sweepInsightSlotLevel(uint8_t rssiFloor, uint8_t meter, uint8_t meterFloor);
+
+/* A sample the sweep took without the look-aside: counted, so the two can be compared. */
+void sweepInsightCountPlain(void);
+
+typedef struct
+{
+	uint8_t floorUpper;  // 0 = not learned yet
+	uint8_t floorLower;
+	uint8_t floorRssi;
+	uint8_t lastUpper;
+	uint8_t lastLower;
+	uint8_t lastRssi;
+} sweepInsightLive_t;
+
+void sweepInsightGetLive(sweepInsightLive_t *live);
 
 #endif /* ENABLE_SCAN_INSIGHT */
 

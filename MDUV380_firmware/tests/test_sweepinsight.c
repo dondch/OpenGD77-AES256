@@ -1,0 +1,262 @@
+/* Host test of the sweepInsight* half of functions/scaninsight.c: which slot the VFO sweep
+ * tunes next, which slots one sample fills, and how a meter reading becomes a trace level.
+ *
+ * Build: gcc -O2 -Wall -DENABLE_SCAN_INSIGHT -Iapplication/include -o /tmp/test_sweepinsight \
+ *          tests/test_sweepinsight.c application/source/functions/scaninsight.c && /tmp/test_sweepinsight
+ */
+#include <stdio.h>
+#include <string.h>
+#include "functions/scaninsight.h"
+
+static int fails = 0;
+static void check(int ok, const char *what)
+{
+    printf("  %s %s\n", ok ? "PASS" : "FAIL", what);
+    if (!ok) { fails++; }
+}
+
+#define STEP        1250   /* 12.5 kHz in 10 Hz units */
+#define MAX_SLOTS   1700
+
+/* No-signal readings, as measured. */
+#define RSSI_QUIET  50
+#define UP_QUIET    33
+#define LO_QUIET    20
+
+static void start(void)
+{
+    sweepInsightEnable = 1;
+    sweepInsightStart();
+}
+
+/* Three quiet samples: every floor is learned and sits on its quiet reading. */
+static void learnQuietFloors(void)
+{
+    sweepInsightPlan_t plan = sweepInsightPlan(0, 160, STEP);
+    sweepInsightFill_t fills[3];
+
+    start();
+    for (int i = 0; i < 3; i++)
+    {
+        sweepInsightFills(&plan, true, RSSI_QUIET, UP_QUIET, LO_QUIET, fills);
+    }
+}
+
+/* Walk one pass from `first` the way the sweep does: plan, sample, move on by what was
+ * filled. Returns the retunes it took, or -1 if any plan was wrong: a slot outside the
+ * pass, a slot filled twice or out of order, or one left unfilled. */
+static int walkPass(int first, int slotCount, int step)
+{
+    static unsigned char filled[MAX_SLOTS];
+    int next = first;
+    int retunes = 0;
+
+    memset(filled, 0, sizeof(filled));
+
+    while (next < slotCount)
+    {
+        sweepInsightPlan_t plan = sweepInsightPlan(next, slotCount, step);
+        sweepInsightFill_t fills[3];
+        int count = sweepInsightFills(&plan, true, RSSI_QUIET, UP_QUIET, LO_QUIET, fills);
+
+        if ((plan.centre < 0) || (plan.centre >= slotCount) || (count < 1) || (count > 3))
+        {
+            return -1;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            if ((fills[i].slot != (next + i)) || (fills[i].slot >= slotCount) || filled[fills[i].slot])
+            {
+                return -1;
+            }
+            filled[fills[i].slot] = 1;
+        }
+
+        next += count;
+        retunes++;
+    }
+
+    for (int i = first; i < slotCount; i++)
+    {
+        if (filled[i] == 0)
+        {
+            return -1;
+        }
+    }
+
+    return retunes;
+}
+
+static void testPassCoversEverySlotOnce(void)
+{
+    start();
+    check(walkPass(0, 159, STEP) == 53, "159 slots (0 mod 3): every slot once, 53 retunes");
+    check(walkPass(0, 160, STEP) == 54, "160 slots (1 mod 3, the 2 MHz span): every slot once, 54 retunes");
+    check(walkPass(0, 161, STEP) == 54, "161 slots (2 mod 3): every slot once, 54 retunes");
+    check(walkPass(0, 1600, STEP) == 534, "1600 slots (the 20 MHz span): every slot once, 534 retunes");
+    check(walkPass(0, 3, STEP) == 1 && walkPass(0, 2, STEP) == 1 && walkPass(0, 1, STEP) == 1, "passes of 3, 2 and 1 slots take one retune each");
+    check(walkPass(0, 0, STEP) == 0, "an empty pass takes none");
+    check(walkPass(120, 160, STEP) == 14, "a pass picked up at slot 120 of 160 fills 120..159 once, 14 retunes");
+}
+
+static void testPlanShapes(void)
+{
+    sweepInsightPlan_t p;
+
+    start();
+    p = sweepInsightPlan(0, 160, STEP);
+    check(p.lookAside && p.centre == 1 && p.lower && p.upper, "three or more slots left: tune the middle one, both meters used");
+    p = sweepInsightPlan(156, 160, STEP);
+    check(p.lookAside && p.centre == 157 && p.lower && p.upper, "four left: a full triple on 156..158");
+    p = sweepInsightPlan(159, 160, STEP);
+    check(p.lookAside && p.centre == 159 && !p.lower && !p.upper, "one left: tune it, no meter used");
+    p = sweepInsightPlan(159, 161, STEP);
+    check(p.lookAside && p.centre == 159 && !p.lower && p.upper, "two left: tune the first, the upper meter fills the last");
+    p = sweepInsightPlan(160, 160, STEP);
+    check(!p.lookAside && p.centre == 160 && !p.lower && !p.upper, "none left: the plan names the slot it was asked for and fills nothing beside it");
+}
+
+static void testOtherSpacingIsOneSlotPerRetune(void)
+{
+    sweepInsightPlan_t p;
+
+    start();
+    p = sweepInsightPlan(10, 160, 625);
+    check(!p.lookAside && p.centre == 10 && !p.lower && !p.upper, "6.25 kHz spacing: the plan is the slot asked for, nothing else");
+    p = sweepInsightPlan(10, 160, 2500);
+    check(!p.lookAside && p.centre == 10 && !p.lower && !p.upper, "25 kHz spacing: the same");
+    check(walkPass(0, 160, 625) == 160, "6.25 kHz spacing: 160 slots take 160 retunes");
+
+    sweepInsightEnable = 0;
+    p = sweepInsightPlan(10, 160, STEP);
+    check(!p.lookAside && p.centre == 10 && !p.lower && !p.upper, "switched off at 12.5 kHz: the plan is the slot asked for");
+    check(walkPass(0, 160, STEP) == 160, "switched off: 160 slots take 160 retunes");
+    sweepInsightEnable = 1;
+}
+
+static void testConversion(void)
+{
+    check(sweepInsightSlotLevel(50, 33, 33) == 50, "a meter on its floor gives the RSSI floor");
+    check(sweepInsightSlotLevel(50, 48, 33) == 65, "a meter 15 above its floor gives the RSSI floor + 15");
+    check(sweepInsightSlotLevel(50, 17, 20) == 47, "a meter 3 under its floor gives the RSSI floor - 3");
+    check(sweepInsightSlotLevel(250, 60, 20) == 255, "the level stops at 255");
+    check(sweepInsightSlotLevel(2, 10, 33) == 0, "and at 0");
+}
+
+static void testQuietMetersGiveTheRssiFloor(void)
+{
+    sweepInsightPlan_t plan = sweepInsightPlan(30, 160, STEP);
+    sweepInsightFill_t fills[3];
+
+    learnQuietFloors();
+    check(sweepInsightFills(&plan, true, RSSI_QUIET + 3, UP_QUIET, LO_QUIET, fills) == 3, "a triple fills three slots");
+    check(fills[0].slot == 30 && fills[1].slot == 31 && fills[2].slot == 32, "slots 30, 31, 32 for a tune on 31");
+    check(fills[1].level == RSSI_QUIET + 3, "the centre slot is the RSSI reading itself");
+    check(fills[0].level == RSSI_QUIET && fills[2].level == RSSI_QUIET, "meters resting at 20 and 33 both give the RSSI floor, 50");
+}
+
+static void testNeighbourCarrierLandsOnItsOwnSlot(void)
+{
+    sweepInsightPlan_t plan = sweepInsightPlan(30, 160, STEP);
+    sweepInsightFill_t fills[3];
+    int peak = 0;
+
+    learnQuietFloors();
+    sweepInsightFills(&plan, true, RSSI_QUIET, UP_QUIET + 15, LO_QUIET, fills);
+    check(fills[2].level == RSSI_QUIET + 15 && fills[0].level == RSSI_QUIET, "upper meter +15: the upper slot reads floor + 15, the lower slot the floor");
+
+    for (int i = 1; i < 3; i++)
+    {
+        if (fills[i].level > fills[peak].level) { peak = i; }
+    }
+    check(fills[peak].slot == 32 && ((fills[peak].slot - plan.centre) * STEP) == 1250, "the peak of that sample is slot 32: the listen target is 12.5 kHz above the frequency tuned");
+
+    learnQuietFloors();
+    sweepInsightFills(&plan, true, RSSI_QUIET, UP_QUIET, LO_QUIET + 15, fills);
+    check(fills[0].level == RSSI_QUIET + 15 && fills[0].slot == 30 && fills[2].level == RSSI_QUIET, "lower meter +15: slot 30, 12.5 kHz below the tune, reads floor + 15");
+}
+
+static void testFailedReadFillsWithTheFloor(void)
+{
+    sweepInsightPlan_t plan = sweepInsightPlan(30, 160, STEP);
+    sweepInsightFill_t fills[3];
+
+    learnQuietFloors();
+    check(sweepInsightFills(&plan, false, RSSI_QUIET + 20, 0, 0, fills) == 3, "a failed meter read still fills three slots");
+    check(fills[0].level == RSSI_QUIET && fills[2].level == RSSI_QUIET && fills[1].level == RSSI_QUIET + 20, "the neighbours get the RSSI floor, the centre its reading");
+}
+
+static void testCentreCarrierDoesNotTeachTheFloors(void)
+{
+    sweepInsightPlan_t plan = sweepInsightPlan(30, 160, STEP);
+    sweepInsightFill_t fills[3];
+    sweepInsightLive_t live;
+
+    learnQuietFloors();
+    for (int i = 0; i < 20; i++)
+    {
+        sweepInsightFills(&plan, true, RSSI_QUIET + 30, UP_QUIET + 6, LO_QUIET + 6, fills);
+    }
+    sweepInsightGetLive(&live);
+    check(live.floorUpper == UP_QUIET && live.floorLower == LO_QUIET && live.floorRssi == RSSI_QUIET, "20 samples with a carrier on the centre leave all three floors where they were");
+    check(live.lastUpper == UP_QUIET + 6 && live.lastLower == LO_QUIET + 6 && live.lastRssi == RSSI_QUIET + 30, "the last readings are reported as read");
+}
+
+static void testFloorsFollowTheBand(void)
+{
+    sweepInsightPlan_t plan = sweepInsightPlan(30, 160, STEP);
+    sweepInsightFill_t fills[3];
+    sweepInsightLive_t live;
+
+    learnQuietFloors();
+    for (int i = 0; i < 60; i++)
+    {
+        sweepInsightFills(&plan, true, RSSI_QUIET + 5, UP_QUIET + 5, LO_QUIET + 5, fills);
+    }
+    sweepInsightGetLive(&live);
+    check(live.floorRssi == RSSI_QUIET + 4 && live.floorUpper == UP_QUIET + 4 && live.floorLower == LO_QUIET + 4, "a band 5 counts noisier pulls the floors up to within a count of it");
+}
+
+static void testCounters(void)
+{
+    start();
+    walkPass(0, 160, STEP);
+    check(sweepInsightRetunes == 54 && sweepInsightSlotsCentre == 54 && sweepInsightSlotsNeighbour == 106, "a 160-slot pass counts 54 retunes, 54 centre slots, 106 neighbour slots");
+    sweepInsightCountPlain();
+    check(sweepInsightRetunes == 55 && sweepInsightSlotsCentre == 55 && sweepInsightSlotsNeighbour == 106, "a sample taken without the look-aside counts one retune and one centre slot");
+    sweepInsightStart();
+    check(sweepInsightRetunes == 0 && sweepInsightSlotsCentre == 0 && sweepInsightSlotsNeighbour == 0, "a new sweep starts the counters at zero");
+}
+
+static void testFirstSampleSeedsTheFloors(void)
+{
+    sweepInsightPlan_t plan = sweepInsightPlan(0, 160, STEP);
+    sweepInsightFill_t fills[3];
+    sweepInsightLive_t live;
+
+    start();
+    sweepInsightGetLive(&live);
+    check(live.floorUpper == 0 && live.floorLower == 0 && live.floorRssi == 0, "before the first sample the floors read 0, not learned");
+    sweepInsightFills(&plan, true, 57, 35, 22, fills);
+    check(fills[0].level == 57 && fills[1].level == 57 && fills[2].level == 57, "the first sample has no floors yet: all three slots get the centre reading");
+    sweepInsightGetLive(&live);
+    check(live.floorUpper == 35 && live.floorLower == 22 && live.floorRssi == 57, "and its readings become the floors");
+}
+
+int main(void)
+{
+    testPassCoversEverySlotOnce();
+    testPlanShapes();
+    testOtherSpacingIsOneSlotPerRetune();
+    testConversion();
+    testQuietMetersGiveTheRssiFloor();
+    testNeighbourCarrierLandsOnItsOwnSlot();
+    testFailedReadFillsWithTheFloor();
+    testCentreCarrierDoesNotTeachTheFloors();
+    testFloorsFollowTheBand();
+    testCounters();
+    testFirstSampleSeedsTheFloors();
+    printf("%s\n", fails ? "FAILED" : "ALL PASS");
+    return fails ? 1 : 0;
+}
