@@ -27,6 +27,7 @@
 #if defined(ENABLE_DMR_DATA)
 
 enum { MSG_HOME = 0, MSG_LIST, MSG_READ, MSG_COMPOSE, MSG_RECIPIENT, MSG_RESULT };
+#define MSG_RESULT_HOLD_MS 30000U   // by the clock: a count of menu calls ran out in about a second
 
 static struct
 {
@@ -40,7 +41,7 @@ static struct
 	uint8_t  rcptGroup;     // 1 = talkgroup, 0 = private call
 	int8_t   presetIdx;     // last quick-text preset cycled in (-1 = none)
 	int8_t   result;        // dmrSmsSend() return for the result screen
-	uint16_t resultTicks;
+	ticksTimer_t resultTimer; // the result screen stays until this expires, or any key
 } s_msg DMR_AES_CCM;
 
 static void homeUpdate(void);
@@ -78,8 +79,7 @@ menuStatus_t menuMessages(uiEvent_t *ev, bool isFirstRun)
 
 	if (s_msg.view == MSG_RESULT)
 	{
-		if (s_msg.resultTicks) { s_msg.resultTicks--; }
-		if ((s_msg.resultTicks == 0) || (ev->hasEvent && (ev->events & KEY_EVENT)))
+		if (ticksTimerHasExpired(&s_msg.resultTimer) || (ev->hasEvent && (ev->events & KEY_EVENT)))
 		{
 			gotoHome();
 			return (MENU_STATUS_LIST_TYPE | MENU_STATUS_SUCCESS);
@@ -486,7 +486,7 @@ static void doSend(void)
 	if (dst == 0) { return; }
 	s_msg.result = (int8_t)dmrSmsSend(s_msg.compose, dst, s_msg.rcptGroup ? 1 : 0, 0);
 	s_msg.view = MSG_RESULT;
-	s_msg.resultTicks = 600;    // persist (~30 s) so the result/code is readable; any key dismisses
+	ticksTimerStart(&s_msg.resultTimer, MSG_RESULT_HOLD_MS);   // so the result / code is readable; any key dismisses
 	resultUpdate();
 }
 
