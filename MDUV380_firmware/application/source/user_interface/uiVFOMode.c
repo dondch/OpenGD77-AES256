@@ -5614,7 +5614,7 @@ static bool scanDeadCarrierSample(void)
 
 	if (readOk == false)
 	{
-		scanInsightDeadRestart();
+		scanInsightDeadWindowReset();
 		return false;
 	}
 

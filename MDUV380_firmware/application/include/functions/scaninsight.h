@@ -139,11 +139,18 @@ bool scanInsightLookAside(bool readOk, uint8_t upper, uint8_t lower, bool centre
 bool scanInsightBaselineFor(uint8_t rssi, uint8_t *baseline);
 
 /* While the scan is held on a signal: one modulation sample, `elapsedMs` after the last.
- * True at the end of a window that was dead. A sample past the peak limit, or one too
- * weak or too strong to judge, starts the window again, and so does a window whose mean
- * was too high. The caller restarts it after a failed read. */
+ * True at the end of a window that was dead.
+ *
+ * A sample past the peak limit, or a whole window whose mean was too high, means the
+ * carrier has been heard: from then on it is never called dead, however long it stays
+ * quiet, until scanInsightDeadRestart() says the scan is on a new carrier. Without that a
+ * station pausing for one window, with only its sub-audible tone up, was skipped and then
+ * avoided for the whole expiry time (seen on the bench with a 100 Hz tone at 0.6 kHz).
+ *
+ * A sample too weak or too strong to judge only starts the window again. */
 bool scanInsightDeadSample(uint8_t rssi, uint8_t modulation, uint16_t elapsedMs);
-void scanInsightDeadRestart(void);
+void scanInsightDeadRestart(void);       // the scan has moved to another frequency
+void scanInsightDeadWindowReset(void);   // a sample was lost (failed read): same carrier
 
 void scanInsightDeadRemember(int32_t freq, uint32_t nowMs);
 bool scanInsightDeadIsRemembered(int32_t freq, uint32_t nowMs);

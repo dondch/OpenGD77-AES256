@@ -73,6 +73,7 @@ static struct
 	uint16_t samples;
 	int32_t  liftSum;
 	int16_t  liftPeak;
+	bool     heard;      // this carrier has shown modulation since the scan stopped on it
 } s_deadWindow;
 
 static scanInsightLive_t s_live;
@@ -285,6 +286,12 @@ bool scanInsightBaselineFor(uint8_t rssi, uint8_t *baseline)
 
 void scanInsightDeadRestart(void)
 {
+	s_deadWindow.heard = false;
+	scanInsightDeadWindowReset();
+}
+
+void scanInsightDeadWindowReset(void)
+{
 	s_deadWindow.runMs = 0;
 	s_deadWindow.samples = 0;
 	s_deadWindow.liftSum = 0;
@@ -306,9 +313,16 @@ bool scanInsightDeadSample(uint8_t rssi, uint8_t modulation, uint16_t elapsedMs)
 	s_live.lastModulation = modulation;
 	s_live.lastBaseline = (judged ? baseline : 0);
 
-	if ((judged == false) || (lift > (int16_t)scanInsightDeadPeakLimit))
+	/* A station that has been heard and then goes quiet is pausing, not dead. Only a
+	 * carrier that has shown nothing since the scan stopped on it can be skipped. */
+	if (judged && (lift > (int16_t)scanInsightDeadPeakLimit))
 	{
-		scanInsightDeadRestart();
+		s_deadWindow.heard = true;
+	}
+
+	if ((judged == false) || s_deadWindow.heard)
+	{
+		scanInsightDeadWindowReset();
 		return false;
 	}
 
@@ -339,7 +353,8 @@ bool scanInsightDeadSample(uint8_t rssi, uint8_t modulation, uint16_t elapsedMs)
 
 		s_live.deadLastMean = roundedMean(s_deadWindow.liftSum, (int32_t)s_deadWindow.samples);
 		s_live.deadLastPeak = (int8_t)s_deadWindow.liftPeak;
-		scanInsightDeadRestart();
+		s_deadWindow.heard = (dead == false);
+		scanInsightDeadWindowReset();
 		return dead;
 	}
 }
