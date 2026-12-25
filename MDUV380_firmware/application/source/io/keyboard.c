@@ -569,6 +569,13 @@ void keyboardCheckKeyEvent(keyboardCode_t *keys, int *event)
 			}
 			break;
 		case KEY_PRESS:
+			// A multi-tap key change re-enters this state on the next poll (see below, keypadAlphaIndex = -1).
+			// If the new key was released in between, keycode is 0 here: carry on with the key that was
+			// debounced, or the code below reads keypadAlphaMap[][-1].
+			if ((keycode == 0) && keypadAlphaEnable && (keypadAlphaKey != 0))
+			{
+				keycode = oldKeyboardCode;
+			}
 			keys->key = keycode;
 			keys->event = KEY_MOD_DOWN | KEY_MOD_PRESS;
 			*event = EVENT_KEY_CHANGE;
@@ -620,7 +627,7 @@ void keyboardCheckKeyEvent(keyboardCode_t *keys, int *event)
 					}
 					else
 					{
-						keys->key = keypadAlphaMap[keypadAlphaKey - 1][keypadAlphaIndex];
+						keys->key = keypadAlphaMap[keypadAlphaKey - 1][(keypadAlphaIndex < 0) ? 0 : keypadAlphaIndex];
 						keys->event = KEY_MOD_PRESS;
 						*event = EVENT_KEY_CHANGE;
 						keypadAlphaKey = newAlphaKey;
