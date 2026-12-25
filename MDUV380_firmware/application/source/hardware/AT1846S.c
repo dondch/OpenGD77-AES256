@@ -732,3 +732,56 @@ void AT1846sSelectVoiceChannel(uint8_t channel, uint8_t *voiceGainTx, uint16_t *
 	radioSetClearReg2byteWithMask(0x3a, 0x8f, 0xff, channel, 0x00);
 	taskEXIT_CRITICAL();
 }
+
+#if defined(ENABLE_FAST_SCAN) || defined(ENABLE_SPECTRUM) || defined(ENABLE_SIGNAL_INFO)
+bool AT1846sReadNeighbourLevels(uint8_t *upper, uint8_t *lower)
+{
+	return radioReadReg2byte(0x23, upper, lower);
+}
+
+bool AT1846sReadModulation(uint8_t *modulation)
+{
+	uint8_t lo;
+
+	return radioReadReg2byte(0x22, modulation, &lo);
+}
+
+bool AT1846sIsPllLocked(void)
+{
+	uint8_t hi = 0, lo = 0;
+
+	return (radioReadReg2byte(0x0D, &hi, &lo) && ((hi & 0x80U) != 0U));
+}
+
+bool AT1846sReadRxReadouts(AT1846sRxReadouts_t *out)
+{
+	uint8_t hi = 0, lo = 0;
+
+	if (radioReadReg2byte(0x20, &hi, &lo) == false)
+	{
+		return false;
+	}
+	// 5.14 counts per Hz, kept in integers: raw * 100 / 514.
+	out->freqOffsetHz = (uint16_t)((((uint32_t)hi << 8) | lo) * 100U / 514U);
+
+	if (AT1846sReadNeighbourLevels(&out->neighbourUpper, &out->neighbourLower) == false)
+	{
+		return false;
+	}
+
+	if (AT1846sReadModulation(&out->modulation) == false)
+	{
+		return false;
+	}
+
+	if (radioReadReg2byte(0x2C, &hi, &lo) == false)
+	{
+		return false;
+	}
+	out->gainWord = (uint16_t)(((uint16_t)hi << 8) | lo);
+
+	out->pllLocked = AT1846sIsPllLocked();
+
+	return true;
+}
+#endif

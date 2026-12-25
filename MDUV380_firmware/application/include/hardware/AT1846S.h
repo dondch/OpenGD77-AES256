@@ -66,6 +66,38 @@ void I2C_AT1846_set_register_with_mask(uint8_t reg, uint16_t mask, uint16_t valu
 void AT1846sSetRssiCount(uint8_t count);
 #endif
 
+#if defined(ENABLE_FAST_SCAN) || defined(ENABLE_SPECTRUM) || defined(ENABLE_SIGNAL_INFO)
+/* Receive readouts the vendor documents do not mention. Each was found and measured on
+ * the bench by varying one property of a test signal at a time (tools/stimhunt.py,
+ * tools/adjmeter.py, tools/fsktest.py); the numbers below are those measurements.
+ *
+ * All of them restart with the receiver: after any RX off/on edge the level readings
+ * need ~8 ms and the frequency offset ~150 ms before they mean anything. */
+typedef struct
+{
+	uint16_t freqOffsetHz;   // |carrier - channel centre|. Register 0x20 at 5.14 counts/Hz,
+	                         // a single-pole low-pass of ~37 ms. Magnitude only: the chip
+	                         // gives no sign. On noise it reads a few hundred Hz.
+	uint8_t  neighbourUpper; // 0x23 hi: level 10..15 kHz ABOVE the channel, ~1 count/dB.
+	uint8_t  neighbourLower; // 0x23 lo: the same 10..15 kHz BELOW.
+	uint8_t  modulation;     // 0x22 hi: rises with FM deviation on a strong carrier
+	                         // (0xA1 unmodulated .. 0xB5 at 4 kHz), and reads 0xB6 on
+	                         // noise or a weak carrier, so it needs a level gate.
+	uint16_t gainWord;       // 0x2C: the AGC gain-table entry in use. 0x1B44 on noise,
+	                         // 0x1344 / 0x0344 / 0x0324 as the signal gets stronger.
+	bool     pllLocked;      // 0x0D bit 15.
+} AT1846sRxReadouts_t;
+
+#define AT1846S_NEIGHBOUR_UPPER_FLOOR  33U   // no-signal reading of neighbourUpper
+#define AT1846S_NEIGHBOUR_LOWER_FLOOR  20U   // no-signal reading of neighbourLower
+#define AT1846S_MODULATION_NOISE       0xB6U // modulation reading with no usable carrier
+
+bool AT1846sReadRxReadouts(AT1846sRxReadouts_t *out);              // five register reads
+bool AT1846sReadNeighbourLevels(uint8_t *upper, uint8_t *lower);   // one register read
+bool AT1846sReadModulation(uint8_t *modulation);                   // one register read
+bool AT1846sIsPllLocked(void);                                     // one register read
+#endif
+
 void AT1846sInit(void);
 void AT1846sPostInit(void);
 void AT1846sSetBandWidth(bool Is25K);

@@ -33,6 +33,8 @@ INCS  = -I. -ICore/Inc \
 #   ENABLE_DMR_DATA        Encrypted DMR SMS (Messages menu, store, confirmed delivery) and
 #                          the raw data-frame TX harness (tools/dmr_data_tx.py). The most
 #                          expensive flag: it nearly fills CCM RAM.
+#   ENABLE_SIGNAL_INFO     Signal detail screen: frequency error, neighbour-channel levels,
+#                          modulation, gain step and PLL lock, read from the AT1846S.
 #   ENABLE_FAST_SCAN       Faster ANALOG scanning: adds sub-30 ms steps (20/15/10/6 ms) to
 #                          the "Scan dwell time" setting, selectable on the radio and via
 #                          CHIRP. Digital scanning is unchanged (it takes the larger of this
@@ -89,7 +91,7 @@ INCS  = -I. -ICore/Inc \
 # (all flags: 14,756 B SRAM spare, "full" profile: 15,556 B SRAM / 6,920 B CCM spare), but the
 # dev flags are still meant to be enabled one at a time on top of a feature profile.
 # ---------------------------------------------------------------------------
-FEATURE_FLAGS = ENABLE_DMR_DATA ENABLE_REMOTE_PROVISION ENABLE_FAST_SCAN ENABLE_DUAL_SCREEN ENABLE_TA2TWC_SCREENS
+FEATURE_FLAGS = ENABLE_SIGNAL_INFO ENABLE_DMR_DATA ENABLE_REMOTE_PROVISION ENABLE_FAST_SCAN ENABLE_DUAL_SCREEN ENABLE_TA2TWC_SCREENS
 DEV_FLAGS     = ENABLE_SPECTRUM ENABLE_SCAN_PROFILER ENABLE_KEY_INJECTION ENABLE_GPS_NMEA_LOG \
                 DMR_AES_DIAG_RX DMR_AES_DIAG_PATTERN DMR_AES_DIAG_ENCPAT
 ALL_FLAGS     = $(FEATURE_FLAGS) $(DEV_FLAGS)
