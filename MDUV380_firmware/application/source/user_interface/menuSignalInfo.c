@@ -38,10 +38,14 @@
 #define NEIGHBOUR_BAR_X    44
 #define NEIGHBOUR_BAR_MAX  90   // pixels, at 2 per count (about 2 per dB)
 
-/* The modulation reading of an UNMODULATED carrier falls as the carrier gets stronger, so a
- * deviation needs the baseline for the present level. Measured points, weakest first; the
- * deviation is only shown between the first and the last, where the baseline is known.
- * Recalibrate by editing or adding rows (keep them sorted by rssiRaw). */
+/* The modulation reading of an UNMODULATED carrier falls as the carrier gets stronger, so it
+ * only means something against the baseline for the present level. Measured points, weakest
+ * first; the lift is only shown between the first and the last, where the baseline is known.
+ * Recalibrate by editing or adding rows (keep them sorted by rssiRaw).
+ *
+ * The lift is shown in raw counts, not kHz: on the bench the counts per kHz changed with
+ * level (5 at RSSI 0x3F, nearer 10 at 0x45), and a carrier 3 kHz off centre lifts the
+ * reading as much as modulation does. */
 typedef struct
 {
 	uint8_t rssiRaw;      // RSSI register (0x1B hi)
@@ -55,7 +59,6 @@ static const modulationBaseline_t MODULATION_BASELINE[] =
 	{ 0x45, 0x98 },
 };
 #define MODULATION_BASELINE_POINTS  (sizeof(MODULATION_BASELINE) / sizeof(MODULATION_BASELINE[0]))
-#define MODULATION_COUNTS_PER_KHZ   5
 
 #define GAIN_STEPS  10
 /* A copy of the AGC tables AT1846S.c writes to page 1 0x06..0x0F, lowest gain first. The
@@ -70,8 +73,8 @@ static const uint16_t GAIN_TABLE[2][GAIN_STEPS] =
 static ticksTimer_t redrawTimer = { 0, 0 };
 static ticksTimer_t settleTimer = { 0, 0 };
 
-// Tenths of a kHz, or -1 where the level is outside the calibrated range.
-static int deviationTenthsOfKHz(uint8_t modulation, uint8_t rssiRaw)
+// Counts above the unmodulated baseline, or -1 where the level is outside the calibrated range.
+static int modulationLift(uint8_t modulation, uint8_t rssiRaw)
 {
 	for (size_t i = 1; i < MODULATION_BASELINE_POINTS; i++)
 	{
@@ -83,7 +86,7 @@ static int deviationTenthsOfKHz(uint8_t modulation, uint8_t rssiRaw)
 			int baseline = lo->unmodulated + ((((int)hi->unmodulated - lo->unmodulated) * (rssiRaw - lo->rssiRaw)) / (hi->rssiRaw - lo->rssiRaw));
 			int counts = (int)modulation - baseline;
 
-			return ((counts > 0) ? ((counts * 10) / MODULATION_COUNTS_PER_KHZ) : 0);
+			return ((counts > 0) ? counts : 0);
 		}
 	}
 
@@ -159,7 +162,7 @@ static void updateScreen(void)
 	{
 		uint8_t rssiRaw = trxGetSignalRaw(RADIO_DEVICE_PRIMARY);
 		bool hasCarrier = (trxGetNoiseRaw(RADIO_DEVICE_PRIMARY) < trxGetAnalogSquelchThreshold());
-		int deviation = deviationTenthsOfKHz(readouts.modulation, rssiRaw);
+		int lift = modulationLift(readouts.modulation, rssiRaw);
 		int step = gainStep(readouts.gainWord);
 		char gain[12];
 
@@ -177,9 +180,9 @@ static void updateScreen(void)
 		snprintf(buf, sizeof(buf), "%d dBm", trxGetRSSIdBm(RADIO_DEVICE_PRIMARY));
 		printRow(ROW_RSSI_Y, "RSSI", buf, THEME_ITEM_FG_OPTIONS_VALUE);
 
-		if (deviation >= 0)
+		if (lift >= 0)
 		{
-			snprintf(buf, sizeof(buf), "0x%02X ~%d.%dkHz", readouts.modulation, (deviation / 10), (deviation % 10));
+			snprintf(buf, sizeof(buf), "0x%02X +%d", readouts.modulation, lift);
 		}
 		else
 		{
