@@ -117,6 +117,10 @@ void rxPowerSavingTick(uiEvent_t *ev, bool hasSignal)
 
 		if (isCompressingAMBE || hasSignal || trxTransmissionEnabled || trxIsTransmitting ||
 				(menuSystemGetCurrentMenuNumber() == UI_TX_SCREEN) || (menuSystemGetCurrentMenuNumber() == UI_CPS) ||
+#if defined(ENABLE_SIGNAL_INFO)
+				// Its readouts are garbage from a chip that is powered down between listens
+				(menuSystemGetCurrentMenuNumber() == MENU_SIGNAL_INFO) ||
+#endif
 				(uiDataGlobal.Scan.active && uiDataGlobal.Scan.scanType == SCAN_TYPE_NORMAL_STEP) || ev->hasEvent)
 		{
 			if (rxPowerSavingState != ECOPHASE_POWERSAVE_INACTIVE)

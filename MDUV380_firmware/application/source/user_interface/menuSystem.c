@@ -162,6 +162,9 @@ static menuFunctionData_t menuFunctions[] =
 #if defined(ENABLE_DUAL_SCREEN)
 		{ menuDualWatchOptions,     NULL, NULL, 0 },
 #endif
+#if defined(ENABLE_SIGNAL_INFO)
+		{ menuSignalInfo,           NULL, NULL, 0 },
+#endif
 		// *** Add new menus to be accessed using quickkey (ID: 0..31) above this line ***
 		{ uiMessageBox,             NULL, NULL, 0 },
 		{ menuHotspotMode,          NULL, NULL, 0 },
@@ -672,6 +675,9 @@ const menuItemNewData_t mainMenuItems[] =
 	{ 173, MENU_SATELLITE       },
 #if defined(HAS_GPS)
 	{ 195, MENU_GPS		        },
+#endif
+#if defined(ENABLE_SIGNAL_INFO)
+	{   4, MENU_SIGNAL_INFO     }, // the list shows a fixed name instead of this string, see menuDisplayMenuList.c
 #endif
 };
 

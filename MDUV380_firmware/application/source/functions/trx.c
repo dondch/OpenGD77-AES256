@@ -477,7 +477,7 @@ bool trxCarrierDetected(RadioDevice_t deviceId)
 	return (radioDevice->trxRxNoise < squelch);
 }
 
-#if defined(ENABLE_SPECTRUM)
+#if defined(ENABLE_SPECTRUM) || defined(ENABLE_SIGNAL_INFO)
 /* DEV: the number the scanner actually compares against (CPS 0xAC).
  *
  * Every detection experiment on this radio turns on `trxRxNoise < squelch`, and the

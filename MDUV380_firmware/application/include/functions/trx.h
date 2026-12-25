@@ -119,8 +119,8 @@ extern volatile bool trxIsTransmittingDMR;
 extern volatile uint32_t trxDMRstartTime;
 
 bool trxCarrierDetected(RadioDevice_t deviceId);
-#if defined(ENABLE_SPECTRUM)
-uint8_t trxGetAnalogSquelchThreshold(void);   // DEV: see trx.c. CPS 0xAC.
+#if defined(ENABLE_SPECTRUM) || defined(ENABLE_SIGNAL_INFO)
+uint8_t trxGetAnalogSquelchThreshold(void);   // DEV: see trx.c. CPS 0xAC. Also the signal detail screen.
 #endif
 bool trxCheckDigitalSquelch(RadioDevice_t deviceId);
 bool trxCheckAnalogSquelch(void);

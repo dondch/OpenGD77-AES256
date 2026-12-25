@@ -127,6 +127,12 @@ static void updateScreen(bool isFirstRun)
 					menuName = "DW Options";
 				}
 #endif
+#if defined(ENABLE_SIGNAL_INFO)
+				if (menuDataGlobal.currentMenuList[mNum].menuNum == MENU_SIGNAL_INFO)
+				{
+					menuName = "Signal info";
+				}
+#endif
 				menuDisplayEntry(i, mNum, menuName, 0, THEME_ITEM_FG_MENU_ITEM, THEME_ITEM_COLOUR_NONE, THEME_ITEM_BG);
 
 				if (i == 0)

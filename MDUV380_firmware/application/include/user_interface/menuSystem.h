@@ -365,6 +365,9 @@ enum MENU_SCREENS
 #if defined(ENABLE_DUAL_SCREEN)
 	MENU_DUAL_WATCH,// dual screen / Dual Watch options (index-matched to menuFunctions[])
 #endif
+#if defined(ENABLE_SIGNAL_INFO)
+	MENU_SIGNAL_INFO,// signal detail screen (index-matched to menuFunctions[])
+#endif
 	// *** Add new menus to be accessed using quickkey (ID: 0..31) above this line ***
 	UI_MESSAGE_BOX,
 	UI_HOTSPOT_MODE,
@@ -497,6 +500,9 @@ menuStatus_t menuFirmwareInfoScreen(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuNumericalEntry(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuTxScreen(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuRSSIScreen(uiEvent_t *event, bool isFirstRun);
+#if defined(ENABLE_SIGNAL_INFO)
+menuStatus_t menuSignalInfo(uiEvent_t *ev, bool isFirstRun);
+#endif
 menuStatus_t menuLastHeard(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuGeneralOptions(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuRadioOptions(uiEvent_t *event, bool isFirstRun);
