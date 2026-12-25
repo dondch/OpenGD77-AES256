@@ -255,19 +255,21 @@ OpenGD77 by Roger Clark VK3KYY and contributors - see `MDUV380_firmware/tools/li
 
 ## USB access for flashing (per platform)
 
-The radio is flashed over USB DFU (STM32 bootloader, VID:PID `1fc9:0094`). USB access differs by host:
+The radio is flashed over USB DFU. In DFU mode it enumerates as the STM32 bootloader, VID:PID `0483:df11`
+(the loader's default device). Running the firmware it is the CPS serial port `1fc9:0094`, which is used
+to load keys, not to flash. USB access differs by host:
 
-- **Linux (native):** install the bundled udev rule so DFU is accessible without root:
+- **Linux (native):** install the bundled udev rule, which covers both modes, so the radio is accessible without root:
   ```sh
   sudo cp MDUV380_firmware/tools/udev/99-gd77.rules /etc/udev/rules.d/
   sudo udevadm control --reload-rules
   ```
 - **Windows:** run the loader with Python + libusb, or use the OpenGD77 CPS. The DFU interface needs the
-  WinUSB/libusb driver (e.g. via Zadig) bound to `1fc9:0094` while the radio is in bootloader mode.
+  WinUSB/libusb driver (e.g. via Zadig) bound to `0483:df11` while the radio is in bootloader mode.
 - **WSL2:** USB is not passed through by default - attach the device with `usbipd-win`
   (`usbipd bind`/`usbipd attach --wsl`) before running `flash.sh`, or just flash from Windows.
 
-Put the radio in DFU/bootloader mode (power on with the side buttons held - see the OpenGD77 install guide)
+Put the radio in DFU/bootloader mode (power on while holding PTT and the top side button - see the OpenGD77 install guide)
 before running `flash.sh` / the loader.
 
 ## Status
