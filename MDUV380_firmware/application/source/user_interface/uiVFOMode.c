@@ -3538,10 +3538,25 @@ static void vfoSweepStopListening(void)
 		vfoSweepListening = false;
 		trxTerminateCheckAnalogSquelch(RADIO_DEVICE_PRIMARY);
 		uiDataGlobal.Scan.state = SCAN_STATE_SCANNING;
-		// No retune needed here: the next sweepScanStep() recomputes scanSweepCurrentFreq
-		// from sweepSampleIndex and tunes there itself. It does owe the receiver a settle
-		// first: the squelch and audio path were just shut, and the one measurement taken
-		// straight after that was what re-parked the sweep on the bench.
+
+		// The receiver is still on the peak it was parked on. The pass that parked it did
+		// not tune ahead (see the end of sweepScanStep()), and the next step measures
+		// before it retunes, so the first slot of the coming pass has to be tuned here.
+#if defined(VFO_SWEEP_LOOKASIDE)
+		uiDataGlobal.Scan.scanSweepCurrentFreq = vfoSweepPlanFreq(
+				((int32_t)uiDataGlobal.Scan.sweepSampleIndex * vfoSweepSubSamples())
+						+ vfoSweepSubIndex);
+#else
+		uiDataGlobal.Scan.scanSweepCurrentFreq = vfoSweepFreqForOrdinal(
+				((int32_t)uiDataGlobal.Scan.sweepSampleIndex * vfoSweepSubSamples())
+						+ vfoSweepSubIndex);
+#endif
+		vfoSweepDirtyLo = vfoSweepDirtyHi = -1;
+		vfoSweepRetuneFast(uiDataGlobal.Scan.scanSweepCurrentFreq);
+
+		// And it owes the receiver a settle before that measurement: the squelch and audio
+		// path were just shut, and the one measurement taken straight after that was what
+		// re-parked the sweep on the bench.
 		vfoSweepSettleOwed = true;
 	}
 }
@@ -5690,6 +5705,16 @@ static void sweepScanStep(void)
 		}
 
 #if defined(ENABLE_FAST_SCAN)
+		// Parked on the pass's peak a few lines up. Tuning ahead to the next pass's first
+		// slot, as every other step does, would take the receiver straight off the signal
+		// it has just been set up to listen to: the ">" label named the peak while the
+		// audio came from the low edge of the span. vfoSweepStopListening() tunes ahead
+		// instead, when the listen ends.
+		if (vfoSweepListening)
+		{
+			return;
+		}
+
 		// Same arithmetic as the sub-sample retune above, via the one helper, so the
 		// receiver and the peak label can never disagree about where a column is.
 #if defined(VFO_SWEEP_LOOKASIDE)
