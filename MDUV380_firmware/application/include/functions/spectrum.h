@@ -361,7 +361,10 @@ int spectrumSettleProbe(uint32_t fA, uint32_t fB, uint8_t mode, uint16_t interva
  * capture and the caller chooses how long that is. */
 #define SPECTRUM_AM_MAX_SAMPLES  (DISPLAY_SIZE_X * DISPLAY_SIZE_Y * 2)
 
-int spectrumAmCapture(uint32_t freq, uint16_t nSamples, uint8_t rssiCt,
+/* `reg` 0 records rssi_db, one byte per sample, as the AM work needs. Any other value
+ * records that register whole, hi then lo, two bytes per sample and half as many of
+ * them (CPS 0xB6) -- e.g. 0x20, the low-passed frequency offset. */
+int spectrumAmCapture(uint32_t freq, uint16_t nSamples, uint8_t rssiCt, uint8_t reg,
 		uint16_t *rateHzOut, uint32_t *elapsedUsOut);
 
 /* ---- Stage 1: sweep ----

@@ -5,6 +5,7 @@
                        flag (0x0D bit 15) plus rssi/noise. Receive only.
   CPS 0xB4  pageWrite  write one register on a given 0x7F page.
   CPS 0xB5  adc        sample MCU pin PC3, where OpenRTX reads the receiver baseband.
+  CPS 0xB7  ecoLevel   receive power saving off for the session (do this before any survey).
 
 The page dump (CPS 0xB2) lives in settle.py as `settle.py pages`.
 
@@ -32,6 +33,25 @@ VHF_ANCHOR_MHZ, UHF_ANCHOR_MHZ = 145.5, 433.5
 
 def openRadio(port=None):
     return serial.Serial(settle.findPort(port), 115200, timeout=3.0)
+
+
+def ecoLevel(ser, level=0xFF):
+    """Set the receive power-saving level for this power cycle (0 = receiver always on);
+    0xFF only reports. -> (level before, level now). The stored setting is untouched.
+
+    With power saving active the firmware powers the AT1846S down between listens, and a
+    register dump taken then reads every register at its reset value."""
+    ser.reset_input_buffer()
+    ser.write(struct.pack(">BBB", ord("C"), 0xB7, level))
+    ser.flush()
+    r = settle.readExact(ser, 4)
+    if len(r) < 4 or r[1] != 0xB7:
+        raise RuntimeError("no 0xB7 reply: %r" % r)
+    return r[2], r[3]
+
+
+def receiverOn(reg30):
+    return bool(reg30 & 0x0020)
 
 
 def rawTune(ser, anchorMHz, fMHz, settleMs=25, reads=8):

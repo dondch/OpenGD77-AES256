@@ -680,7 +680,7 @@ int spectrumSettleProbe(uint32_t fA, uint32_t fB, uint8_t mode, uint16_t interva
  * a retune restarts the receiver, and the restart transient (~2.4 ms of dead time plus
  * the rssi_ct_u filter charging) is exactly what must not appear inside an envelope
  * recording. */
-int spectrumAmCapture(uint32_t freq, uint16_t nSamples, uint8_t rssiCt,
+int spectrumAmCapture(uint32_t freq, uint16_t nSamples, uint8_t rssiCt, uint8_t reg,
 		uint16_t *rateHzOut, uint32_t *elapsedUsOut)
 {
 	spectrumSavedState_t saved;
@@ -691,9 +691,9 @@ int spectrumAmCapture(uint32_t freq, uint16_t nSamples, uint8_t rssiCt,
 	bool ctChanged = false;
 	uint16_t i;
 
-	if (nSamples > SPECTRUM_AM_MAX_SAMPLES)
+	if (nSamples > (SPECTRUM_AM_MAX_SAMPLES / ((reg != 0) ? 2 : 1)))
 	{
-		nSamples = SPECTRUM_AM_MAX_SAMPLES;
+		nSamples = (uint16_t)(SPECTRUM_AM_MAX_SAMPLES / ((reg != 0) ? 2 : 1));
 	}
 
 	spectrumSessionEnd();
@@ -727,8 +727,15 @@ int spectrumAmCapture(uint32_t freq, uint16_t nSamples, uint8_t rssiCt,
 	t0 = spectrumCycles();
 	for (i = 0; i < nSamples; i++)
 	{
-		spectrumSampleReg(AT1846S_REG_RSSI, &rssi, &noise);
-		buf[i] = rssi;
+		if (reg == 0)
+		{
+			spectrumSampleReg(AT1846S_REG_RSSI, &rssi, &noise);
+			buf[i] = rssi;
+		}
+		else
+		{
+			radioReadReg2byte(reg, &buf[i * 2], &buf[(i * 2) + 1]);
+		}
 	}
 	elapsedUs = spectrumCyclesToUs(spectrumCycles() - t0);
 

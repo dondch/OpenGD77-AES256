@@ -1270,7 +1270,7 @@ static void cpsHandleCommand(void)
 
 				if (trxGetBandFromFrequency(freq) != FREQUENCY_OUT_OF_BAND)
 				{
-					n = spectrumAmCapture(freq, nSamples, rssiCt, &rateHz, &elapsedUs);
+					n = spectrumAmCapture(freq, nSamples, rssiCt, 0, &rateHz, &elapsedUs);
 				}
 
 				usbComSendBuf[0] = com_requestbuffer[0];
@@ -1615,6 +1615,59 @@ static void cpsHandleCommand(void)
 				usbComSendBuf[4] = (uint8_t)n;
 				hasToReply = true;
 				replyLength = 5 + (n * 2);
+			}
+			return;   /* NOT break -- see above */
+		case 0xB7: // DEV: receive power saving level for this power cycle only.
+			//   [2]=level (0 = receiver always on, 0xFF = just report). The stored Eco
+			//   setting is not touched. Reply: [cmd, 0xB7, level before, level now].
+			//   A long register survey must not have the chip powered down under it:
+			//   a dump taken then reads every register at its reset value.
+			{
+				int before = rxPowerSavingGetLevel();
+
+				if (com_requestbuffer[2] != 0xFF)
+				{
+					rxPowerSavingSetLevel(com_requestbuffer[2]);
+				}
+
+				usbComSendBuf[0] = com_requestbuffer[0];
+				usbComSendBuf[1] = 0xB7;
+				usbComSendBuf[2] = (uint8_t)before;
+				usbComSendBuf[3] = (uint8_t)rxPowerSavingGetLevel();
+				hasToReply = true;
+				replyLength = 4;
+			}
+			return;   /* NOT break -- see above */
+		case 0xB6: // DEV: long capture of one whole register into the framebuffer.
+			//   [2..5]=freq BE (10 Hz units), [6..7]=sample count BE (max 20480),
+			//   [8]=register. Reply and readout exactly as 0xB0, two bytes per sample.
+			{
+				uint32_t freq = (com_requestbuffer[2] << 24) | (com_requestbuffer[3] << 16) |
+						(com_requestbuffer[4] << 8) | com_requestbuffer[5];
+				uint16_t nSamples = (com_requestbuffer[6] << 8) | com_requestbuffer[7];
+				uint16_t rateHz = 0;
+				uint32_t elapsedUs = 0;
+				int n = 0;
+
+				if ((com_requestbuffer[8] != 0) &&
+						(trxGetBandFromFrequency(freq) != FREQUENCY_OUT_OF_BAND))
+				{
+					n = spectrumAmCapture(freq, nSamples, 0xFF, com_requestbuffer[8],
+							&rateHz, &elapsedUs);
+				}
+
+				usbComSendBuf[0] = com_requestbuffer[0];
+				usbComSendBuf[1] = 0xB6;
+				usbComSendBuf[2] = (uint8_t)((n >> 8) & 0xFF);
+				usbComSendBuf[3] = (uint8_t)(n & 0xFF);
+				usbComSendBuf[4] = (uint8_t)((rateHz >> 8) & 0xFF);
+				usbComSendBuf[5] = (uint8_t)(rateHz & 0xFF);
+				usbComSendBuf[6] = (uint8_t)((elapsedUs >> 24) & 0xFF);
+				usbComSendBuf[7] = (uint8_t)((elapsedUs >> 16) & 0xFF);
+				usbComSendBuf[8] = (uint8_t)((elapsedUs >> 8) & 0xFF);
+				usbComSendBuf[9] = (uint8_t)(elapsedUs & 0xFF);
+				hasToReply = true;
+				replyLength = 10;
 			}
 			return;   /* NOT break -- see above */
 		case 0xB3: // DEV: tune to any channel word and read lock flag + rssi/noise.
