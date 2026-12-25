@@ -5594,6 +5594,32 @@ static bool scanLookAsideSample(bool centreLifted)
 
 	return scanInsightLookAside(readOk, upper, lower, centreLifted);
 }
+
+/* Main-loop ticks (~1 ms) between modulation samples while the scan is held on a signal.
+ * Syllables last far longer, and each sample is two register reads. */
+#define SCAN_DEAD_CARRIER_SAMPLE_TICKS  20
+
+/* One sample of the carrier the scan is held on. True once it has read unmodulated for
+ * the whole window. A failed read proves nothing, so it starts the window again. */
+static bool scanDeadCarrierSample(void)
+{
+	uint8_t modulation = 0;
+	bool readOk;
+
+	trxReadRSSIAndNoise(true);
+
+	taskENTER_CRITICAL();
+	readOk = AT1846sReadModulation(&modulation);
+	taskEXIT_CRITICAL();
+
+	if (readOk == false)
+	{
+		scanInsightDeadRestart();
+		return false;
+	}
+
+	return scanInsightDeadSample(currentRadioDevice->trxRxSignal, modulation, SCAN_DEAD_CARRIER_SAMPLE_TICKS);
+}
 #endif
 
 static void scanning(void)
@@ -5606,6 +5632,7 @@ static void scanning(void)
 #if defined(ENABLE_SCAN_INSIGHT)
 	static bool lookAsideCentre = false; // this tune is a centre whose neighbours get read
 	static bool lookAsideSkip = false;   // ...and a frequency the scan must not stop on
+	static uint8_t deadCarrierTicks = 0;
 #endif
 
 	if (!rxPowerSavingIsRxOn())
@@ -5822,6 +5849,29 @@ static void scanning(void)
 #endif
 	}
 
+#if defined(ENABLE_SCAN_INSIGHT)
+	/* Dead-carrier skip. After the block above on purpose: in Hold mode that block
+	 * re-arms the pause on every tick the squelch is open, and an unmodulated carrier
+	 * holds the squelch open for ever, which is the case this exists for.
+	 *
+	 * Frequency scan only. Scan mode Stop never gets here: it ends the scan on the first
+	 * detection, so there is no held scan left to resume. */
+	if (((scanInsightEnable & SCAN_INSIGHT_DEAD_CARRIER) != 0) &&
+			((uiDataGlobal.Scan.state == SCAN_STATE_PAUSED) || (uiDataGlobal.Scan.state == SCAN_STATE_SHORT_PAUSED)) &&
+			(trxGetMode() == RADIO_MODE_ANALOG) &&
+			(screenOperationMode[nonVolatileSettings.currentVFONumber] == VFO_SCREEN_OPERATION_SCAN) &&
+			(++deadCarrierTicks >= SCAN_DEAD_CARRIER_SAMPLE_TICKS))
+	{
+		deadCarrierTicks = 0;
+
+		if (scanDeadCarrierSample())
+		{
+			scanInsightDeadRemember((int32_t)currentChannelData->rxFreq);
+			uiDataGlobal.Scan.timer.timeout = 0;
+		}
+	}
+#endif
+
 	if(uiDataGlobal.Scan.timer.timeout > 0)
 	{
 		uiDataGlobal.Scan.timer.timeout--;
@@ -5846,6 +5896,8 @@ static void scanning(void)
 #if defined(ENABLE_SCAN_INSIGHT)
 		lookAsideCentre = false;
 		lookAsideSkip = false;
+		deadCarrierTicks = 0;
+		scanInsightDeadRestart();
 #endif
 
 		// We are in Dual Watch scanning mode
@@ -6013,6 +6065,11 @@ static void scanning(void)
 			}
 
 #if defined(ENABLE_SCAN_INSIGHT)
+			if (scanInsightDeadIsRemembered((int32_t)currentChannelData->rxFreq))
+			{
+				uiDataGlobal.Scan.timer.timeout = SCAN_SKIP_CHANNEL_INTERVAL;
+			}
+
 			/* A skipped frequency that is a look-aside centre still has two neighbours
 			 * to read, at the same point after the retune as on any other centre. So the
 			 * step runs as far as that sample and ends there, and lookAsideSkip keeps the
