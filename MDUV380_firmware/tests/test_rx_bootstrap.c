@@ -216,6 +216,9 @@ static const scenario_t scenarios[] = {
      * sits on channel 2 while A transmits on channel 3): the announced key wins. */
     { "EMB key 2, channel key 1, last call key 1",                   0, 2, 1, 1, 2, 5, 0, 0, 2, 1 },
     { "EMB key 2, no channel key, last call key 1",                  0, 2, 0, 1, 2, 5, 0, 0, 2, 1 },
+    /* A stock TYT whose codeplug puts 0xF in the high nibble announces key 2 as 0xF2 (issue #12). */
+    { "EMB key 0xF2, channel key 1, sender key 2",                   0, 2, 1, 1, 0xF2, 5, 0, 0, 2, 1 },
+    { "EMB key 0xF5 (slot 5 not loaded): ignored, channel key used",  0, 1, 1, 1, 0xF5, 5, 0, 0, 2, 1 },
     /* Without the block the same call locks onto key 1 and stays noise: the control. */
     { "no EMB block, channel key 1, last call key 1, sender key 2",  0, 2, 1, 1, 0, 0, 0, 0, -1, 0 },
     /* AES-128 announced: not ours, ignored, the chain picks the channel's key. */

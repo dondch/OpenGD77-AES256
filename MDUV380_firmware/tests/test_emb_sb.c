@@ -3,7 +3,7 @@
  * single-burst DECODE (deinterleave + Hamming(16,11,4) syndrome + even-parity check) and
  * confirms the firmware ENCODE round-trips for every key id: syndrome 0, parity 0, payload
  * == key_id<<3 | alg. Then the firmware DECODE (the receiver's late-entry key id, issue #11):
- * it round-trips every key id 0..31 with every alg 0..7, agrees with the reference decoder,
+ * it round-trips every key id 0..255 with every alg 0..7, agrees with the reference decoder,
  * rejects every single-bit flip of each codeword (it corrects nothing: a damaged announcement
  * costs one superframe, a mis-corrected one the whole call), and accepts a random 32-bit word
  * at the 2^-21 rate of 11 data bits in 32.
@@ -67,12 +67,12 @@ static int refDecode(const uint8_t b[4], unsigned *dec)
     return (syn == 0 && par == 0);
 }
 
-/* Firmware decoder: round trip of every key id 0..31 x alg 0..7, and every single-bit flip
+/* Firmware decoder: round trip of every key id 0..255 x alg 0..7, and every single-bit flip
  * of each of those 256 codewords rejected (8192 flips). */
 static int verifyDecoder(void)
 {
     int ok = 1, flipsRejected = 0, flips = 0;
-    for (unsigned key = 0; key < 32; key++)
+    for (unsigned key = 0; key < 256; key++)
     {
         for (unsigned alg = 0; alg < 8; alg++)
         {

@@ -792,6 +792,9 @@ void dmrAesRxEmbSb(const uint8_t sb4[4], uint8_t src)
 {
     uint8_t key = 0, alg = 0;
     int ok = dmr_emb_sb_decode(sb4, &key, &alg);
+    /* A stock TYT may carry a channel field in the high nibble of the key id (key 2 as 0xF2,
+     * issue #12): the key number is the low nibble, as dmr_aes_rx_init reads a PI header. */
+    if (ok && (key >= DMR_AES_MAX_KEYS) && ((key & 0x0F) != 0)) { key &= 0x0F; }
     int usable = ok && (alg == (DMR_ALG_AES256 & 0x07)) && (key != 0) && (key < DMR_AES_MAX_KEYS);
     int rekeyed = 0;
     if (usable && (s_rxEmbKey == 0))
