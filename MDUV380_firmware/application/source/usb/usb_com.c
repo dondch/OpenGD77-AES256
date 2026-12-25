@@ -55,6 +55,9 @@
 #if defined(ENABLE_SIGNAL_INFO) && defined(ENABLE_KEY_INJECTION)
 #include "hardware/AT1846S.h"   /* the receive readouts (CPS 0xB8) */
 #endif
+#if defined(ENABLE_SCAN_INSIGHT) && defined(ENABLE_SPECTRUM)
+#include "functions/scaninsight.h" /* neighbour look-aside and dead-carrier skip (CPS 0xB9) */
+#endif
 #include "interfaces/gps.h"
 
 //#define DEBUG_POSITION 1
@@ -1754,6 +1757,116 @@ static void cpsHandleCommand(void)
 				usbComSendBuf[3] = (uint8_t)(n & 0xFF);
 				hasToReply = true;
 				replyLength = 4 + (n * 2);
+			}
+			return;   /* NOT break -- see above */
+#endif
+#if defined(ENABLE_SCAN_INSIGHT) && defined(ENABLE_SPECTRUM)
+		case 0xB9: // DEV: scan insight (see scaninsight.h). Nothing here is persisted.
+			//   [2]=action: 0 = read, 1 = set the parameters, 2 = set the baseline table.
+			//   Action 1 also zeroes the counters and makes the scan relearn the meter
+			//   floors and forget its dead carriers, so a run measures one setting:
+			//     [3]=enable bits (bit0 neighbour look-aside, bit1 dead-carrier skip),
+			//     [4]=neighbour margin (0 = keep), [5..6]=dead window ms BE (0 = keep),
+			//     [7]=dead margin (0xFF = keep).
+			//   Action 2: [3]=n (1..4), [4..]=n x (rssi, unmodulated reading), rssi
+			//     strictly rising. A table that is not is ignored.
+			//   Reply, 45 bytes:
+			//     [0]=cmd [1]=0xB9 [2]=enable bits [3]=neighbour margin
+			//     [4..5]=dead window ms BE [6]=dead margin
+			//     [7]=upper meter floor [8]=lower meter floor (0 = not learned yet)
+			//     [9]=last upper reading [10]=last lower reading
+			//     [11]=rssi [12]=modulation of the last dead-carrier sample
+			//     [13]=the baseline it was judged against (0 = rssi outside the table)
+			//     [14..15]=unmodulated run so far, ms BE
+			//     [16]=n table points [17..24]=4 x (rssi, unmodulated reading)
+			//     [25..28]=steps the look-aside planned [29..32]=centres kept for a dwell
+			//     [33..36]=visits up [37..40]=visits down [41..44]=dead-carrier skips,
+			//     all BE.
+			{
+				scanInsightLive_t live;
+				uint32_t counters[5];
+
+				if (com_requestbuffer[2] == 1)
+				{
+					scanInsightEnable = (com_requestbuffer[3] & (SCAN_INSIGHT_NEIGHBOUR | SCAN_INSIGHT_DEAD_CARRIER));
+					if (com_requestbuffer[4] != 0)
+					{
+						scanInsightNeighbourMargin = com_requestbuffer[4];
+					}
+					if ((com_requestbuffer[5] | com_requestbuffer[6]) != 0)
+					{
+						scanInsightDeadWindowMs = (uint16_t)((com_requestbuffer[5] << 8) | com_requestbuffer[6]);
+					}
+					if (com_requestbuffer[7] != 0xFF)
+					{
+						scanInsightDeadMargin = com_requestbuffer[7];
+					}
+					scanInsightScanStart();
+					scanInsightCountersReset();
+				}
+				else if (com_requestbuffer[2] == 2)
+				{
+					uint8_t n = com_requestbuffer[3];
+					bool rising = ((n >= 1) && (n <= SCAN_INSIGHT_BASELINE_POINTS));
+
+					for (int i = 1; rising && (i < n); i++)
+					{
+						rising = (com_requestbuffer[4 + (i * 2)] > com_requestbuffer[2 + (i * 2)]);
+					}
+
+					if (rising)
+					{
+						for (int i = 0; i < n; i++)
+						{
+							scanInsightBaseline[i].rssi = com_requestbuffer[4 + (i * 2)];
+							scanInsightBaseline[i].baseline = com_requestbuffer[5 + (i * 2)];
+						}
+						scanInsightBaselineCount = n;
+					}
+				}
+
+				scanInsightGetLive(&live);
+
+				usbComSendBuf[0] = com_requestbuffer[0];
+				usbComSendBuf[1] = 0xB9;
+				usbComSendBuf[2] = scanInsightEnable;
+				usbComSendBuf[3] = scanInsightNeighbourMargin;
+				usbComSendBuf[4] = (uint8_t)((scanInsightDeadWindowMs >> 8) & 0xFF);
+				usbComSendBuf[5] = (uint8_t)(scanInsightDeadWindowMs & 0xFF);
+				usbComSendBuf[6] = scanInsightDeadMargin;
+				usbComSendBuf[7] = live.floorUpper;
+				usbComSendBuf[8] = live.floorLower;
+				usbComSendBuf[9] = live.lastUpper;
+				usbComSendBuf[10] = live.lastLower;
+				usbComSendBuf[11] = live.lastRssi;
+				usbComSendBuf[12] = live.lastModulation;
+				usbComSendBuf[13] = live.lastBaseline;
+				usbComSendBuf[14] = (uint8_t)((live.deadRunMs >> 8) & 0xFF);
+				usbComSendBuf[15] = (uint8_t)(live.deadRunMs & 0xFF);
+				usbComSendBuf[16] = scanInsightBaselineCount;
+				for (int i = 0; i < SCAN_INSIGHT_BASELINE_POINTS; i++)
+				{
+					bool used = (i < scanInsightBaselineCount);
+
+					usbComSendBuf[17 + (i * 2)] = (used ? scanInsightBaseline[i].rssi : 0);
+					usbComSendBuf[18 + (i * 2)] = (used ? scanInsightBaseline[i].baseline : 0);
+				}
+
+				counters[0] = scanInsightStepsTotal;
+				counters[1] = scanInsightStepsKeptCentre;
+				counters[2] = scanInsightDivertsUp;
+				counters[3] = scanInsightDivertsDown;
+				counters[4] = scanInsightDeadSkips;
+				for (int i = 0; i < 5; i++)
+				{
+					usbComSendBuf[25 + (i * 4)] = (uint8_t)((counters[i] >> 24) & 0xFF);
+					usbComSendBuf[26 + (i * 4)] = (uint8_t)((counters[i] >> 16) & 0xFF);
+					usbComSendBuf[27 + (i * 4)] = (uint8_t)((counters[i] >> 8) & 0xFF);
+					usbComSendBuf[28 + (i * 4)] = (uint8_t)(counters[i] & 0xFF);
+				}
+
+				hasToReply = true;
+				replyLength = 45;
 			}
 			return;   /* NOT break -- see above */
 #endif
