@@ -733,7 +733,7 @@ void AT1846sSelectVoiceChannel(uint8_t channel, uint8_t *voiceGainTx, uint16_t *
 	taskEXIT_CRITICAL();
 }
 
-#if defined(ENABLE_FAST_SCAN) || defined(ENABLE_SPECTRUM) || defined(ENABLE_SIGNAL_INFO)
+#if defined(ENABLE_FAST_SCAN) || defined(ENABLE_SPECTRUM) || defined(ENABLE_SIGNAL_INFO) || defined(ENABLE_SCAN_INSIGHT)
 bool AT1846sReadNeighbourLevels(uint8_t *upper, uint8_t *lower)
 {
 	return radioReadReg2byte(0x23, upper, lower);

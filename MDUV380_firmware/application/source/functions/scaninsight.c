@@ -1,0 +1,341 @@
+/*
+ * scaninsight.c — see scaninsight.h.
+ *
+ * No I2C, no timing, no hardware: the caller supplies every reading. That is what lets
+ * tests/test_scaninsight.c drive it on the host.
+ */
+#include "functions/scaninsight.h"
+
+#if defined(ENABLE_SCAN_INSIGHT)
+
+#define OWED_UPPER  0x01U
+#define OWED_LOWER  0x02U
+
+uint8_t  scanInsightEnable = (SCAN_INSIGHT_NEIGHBOUR | SCAN_INSIGHT_DEAD_CARRIER);
+uint8_t  scanInsightNeighbourMargin = SCAN_INSIGHT_DEFAULT_NEIGHBOUR_MARGIN;
+uint16_t scanInsightDeadWindowMs = SCAN_INSIGHT_DEFAULT_DEAD_WINDOW_MS;
+uint8_t  scanInsightDeadMargin = SCAN_INSIGHT_DEFAULT_DEAD_MARGIN;
+
+/* MEASURED, unmodulated carrier: 0xB2 at RSSI 0x3B, 0xA2 at 0x3F, 0x98 at 0x45. The
+ * 0x3B point is left out on purpose. Its baseline is 4 counts under the 0xB6 the
+ * register shows on noise, which leaves no room to tell modulation from its absence. */
+scanInsightBaselinePoint_t scanInsightBaseline[SCAN_INSIGHT_BASELINE_POINTS] =
+{
+	{ 0x3F, 0xA2 },
+	{ 0x45, 0x98 },
+};
+uint8_t  scanInsightBaselineCount = 2;
+
+uint32_t scanInsightStepsTotal = 0;
+uint32_t scanInsightStepsKeptCentre = 0;
+uint32_t scanInsightDivertsUp = 0;
+uint32_t scanInsightDivertsDown = 0;
+uint32_t scanInsightDeadSkips = 0;
+
+/* Same estimator as scanreject.c, one instance per meter: the two meters rest ~13 counts
+ * apart (upper ~33, lower ~20), so they cannot share a floor. Q8 because an integer IIR
+ * on numbers this small never moves; see the note in scanreject.c. */
+typedef struct
+{
+	int32_t  q8;
+	uint16_t run;
+} meterFloor_t;
+
+#define FLOOR_SHIFT    3
+#define FLOOR_RUN_MAX  64   // consecutive lifts after which the floor may move anyway
+
+static meterFloor_t s_floorUpper;
+static meterFloor_t s_floorLower;
+static bool s_floorsSeeded = false;
+
+static struct
+{
+	int32_t centre;   // the centre most recently tuned
+	int32_t tuned;    // where the last scanInsightNext() sent the radio
+	uint8_t owed;     // neighbours of `centre` still owed a visit
+	uint8_t owedIfUnsampled; // the neighbour behind `centre`, which only its look-aside covers
+	bool    sampled;  // `centre` has had its look-aside, so centre +/- step are observed
+	bool    valid;
+} s_walk;
+
+static int32_t  s_deadMemory[SCAN_INSIGHT_DEAD_MEMORY];
+static uint8_t  s_deadMemoryNext = 0;
+static uint16_t s_deadRunMs = 0;
+static bool     s_deadRunning = false;
+
+static scanInsightLive_t s_live;
+
+static bool floorLifted(meterFloor_t *f, uint8_t sample, uint8_t margin, bool learn)
+{
+	int32_t sampleQ8 = ((int32_t)sample) << 8;
+	bool lifted = (((int32_t)sample) >= ((f->q8 >> 8) + (int32_t)margin));
+
+	if (learn && ((lifted == false) || (f->run >= FLOOR_RUN_MAX)))
+	{
+		f->q8 += ((sampleQ8 - f->q8) >> FLOOR_SHIFT);
+	}
+
+	f->run = (uint16_t)(lifted ? (f->run + 1) : 0);
+
+	return lifted;
+}
+
+void scanInsightCountersReset(void)
+{
+	scanInsightStepsTotal = 0;
+	scanInsightStepsKeptCentre = 0;
+	scanInsightDivertsUp = 0;
+	scanInsightDivertsDown = 0;
+	scanInsightDeadSkips = 0;
+}
+
+void scanInsightScanStart(void)
+{
+	s_walk.valid = false;
+	s_floorsSeeded = false;
+	s_floorUpper.run = 0;
+	s_floorLower.run = 0;
+
+	for (int i = 0; i < SCAN_INSIGHT_DEAD_MEMORY; i++)
+	{
+		s_deadMemory[i] = 0;
+	}
+	s_deadMemoryNext = 0;
+
+	scanInsightDeadRestart();
+}
+
+static bool visitable(int32_t freq, const scanInsightRange_t *range)
+{
+	return ((freq >= range->low) && (freq <= range->high) && (scanInsightDeadIsRemembered(freq) == false));
+}
+
+/* The centre after `c`. A sampled centre has observed c +/- step, so the next one sits
+ * three steps on. An unsampled one has observed only itself, so two. When that overshoots
+ * the limit but an unobserved channel is still inside it, the centre goes on that channel:
+ * its look-aside re-reads one channel already seen and its outer meter points outside the
+ * range, where nothing is owed. When nothing unobserved is left, wrap to one step inside
+ * the far limit, so that the first look-aside of the pass covers the limit channel too. */
+static int32_t nextCentre(int32_t c, bool sampled, const scanInsightRange_t *range)
+{
+	int32_t advance = (sampled ? 3 : 2) * range->step;
+	int32_t firstUnobserved;
+
+	if (range->direction > 0)
+	{
+		firstUnobserved = c + advance - range->step;
+
+		if ((c < range->low) || (firstUnobserved > range->high))
+		{
+			return (((range->low + range->step) <= range->high) ? (range->low + range->step) : range->low);
+		}
+
+		return (((c + advance) <= range->high) ? (c + advance) : firstUnobserved);
+	}
+
+	firstUnobserved = c - advance + range->step;
+
+	if ((c > range->high) || (firstUnobserved < range->low))
+	{
+		return (((range->high - range->step) >= range->low) ? (range->high - range->step) : range->high);
+	}
+
+	return (((c - advance) >= range->low) ? (c - advance) : firstUnobserved);
+}
+
+scanInsightVisit_t scanInsightNext(int32_t tunedFreq, const scanInsightRange_t *range, int32_t *nextFreq)
+{
+	/* The neighbour behind the direction of travel first, so the walk ends each centre
+	 * moving the way the scan is going. */
+	const uint8_t order[2] =
+	{
+		((range->direction > 0) ? OWED_LOWER : OWED_UPPER),
+		((range->direction > 0) ? OWED_UPPER : OWED_LOWER)
+	};
+
+	if ((s_walk.valid == false) || (tunedFreq != s_walk.tuned))
+	{
+		s_walk.centre = tunedFreq;
+		s_walk.owed = 0;
+		s_walk.owedIfUnsampled = 0;
+		s_walk.sampled = false;
+		s_walk.valid = true;
+	}
+
+	scanInsightStepsTotal++;
+
+	s_walk.owed |= s_walk.owedIfUnsampled;
+	s_walk.owedIfUnsampled = 0;
+
+	for (int i = 0; i < 2; i++)
+	{
+		if ((s_walk.owed & order[i]) != 0)
+		{
+			bool upper = (order[i] == OWED_UPPER);
+			int32_t freq = s_walk.centre + (upper ? range->step : -range->step);
+
+			s_walk.owed &= (uint8_t)~order[i];
+
+			if (visitable(freq, range))
+			{
+				if (upper)
+				{
+					scanInsightDivertsUp++;
+				}
+				else
+				{
+					scanInsightDivertsDown++;
+				}
+
+				s_walk.tuned = freq;
+				*nextFreq = freq;
+				return (upper ? SCAN_INSIGHT_VISIT_UPPER : SCAN_INSIGHT_VISIT_LOWER);
+			}
+		}
+	}
+
+	s_walk.centre = nextCentre(s_walk.centre, s_walk.sampled, range);
+	s_walk.sampled = false;
+	s_walk.owedIfUnsampled = order[0];
+	s_walk.tuned = s_walk.centre;
+	*nextFreq = s_walk.centre;
+
+	return SCAN_INSIGHT_VISIT_CENTRE;
+}
+
+bool scanInsightLookAside(bool readOk, uint8_t upper, uint8_t lower, bool centreLifted)
+{
+	s_walk.sampled = true;
+	s_walk.owedIfUnsampled = 0;
+
+	if (centreLifted)
+	{
+		scanInsightStepsKeptCentre++;
+	}
+
+	if (readOk == false)
+	{
+		s_walk.owed = (OWED_UPPER | OWED_LOWER);
+		return centreLifted;
+	}
+
+	s_live.lastUpper = upper;
+	s_live.lastLower = lower;
+
+	if (s_floorsSeeded == false)
+	{
+		s_floorUpper.q8 = ((int32_t)upper) << 8;
+		s_floorLower.q8 = ((int32_t)lower) << 8;
+		s_floorsSeeded = true;
+		s_walk.owed = (OWED_UPPER | OWED_LOWER);
+		return centreLifted;
+	}
+
+	/* A carrier on the centre moves the AGC, and the meters with it. Those readings are
+	 * still tested but they do not teach the floors. */
+	s_walk.owed = 0;
+	if (floorLifted(&s_floorUpper, upper, scanInsightNeighbourMargin, (centreLifted == false)))
+	{
+		s_walk.owed |= OWED_UPPER;
+	}
+	if (floorLifted(&s_floorLower, lower, scanInsightNeighbourMargin, (centreLifted == false)))
+	{
+		s_walk.owed |= OWED_LOWER;
+	}
+
+	return centreLifted;
+}
+
+bool scanInsightBaselineFor(uint8_t rssi, uint8_t *baseline)
+{
+	for (int i = 0; i < scanInsightBaselineCount; i++)
+	{
+		const scanInsightBaselinePoint_t *a = &scanInsightBaseline[i];
+
+		if (rssi == a->rssi)
+		{
+			*baseline = a->baseline;
+			return true;
+		}
+
+		if (((i + 1) < scanInsightBaselineCount) && (rssi > a->rssi) && (rssi < a[1].rssi))
+		{
+			int32_t span = (int32_t)a[1].rssi - (int32_t)a->rssi;
+			int32_t num = ((int32_t)a[1].baseline - (int32_t)a->baseline) * ((int32_t)rssi - (int32_t)a->rssi);
+			int32_t delta = ((num >= 0) ? ((num + (span / 2)) / span) : -((-num + (span / 2)) / span));
+
+			*baseline = (uint8_t)((int32_t)a->baseline + delta);
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void scanInsightDeadRestart(void)
+{
+	s_deadRunMs = 0;
+	s_deadRunning = false;
+	s_live.deadRunMs = 0;
+}
+
+bool scanInsightDeadSample(uint8_t rssi, uint8_t modulation, uint16_t elapsedMs)
+{
+	uint8_t baseline = 0;
+	bool judged = scanInsightBaselineFor(rssi, &baseline);
+
+	s_live.lastRssi = rssi;
+	s_live.lastModulation = modulation;
+	s_live.lastBaseline = (judged ? baseline : 0);
+
+	if ((judged == false) || (((int32_t)modulation) > ((int32_t)baseline + (int32_t)scanInsightDeadMargin)))
+	{
+		scanInsightDeadRestart();
+		return false;
+	}
+
+	/* The first unmodulated sample opens the window. Time counts from it, not to it. */
+	if (s_deadRunning)
+	{
+		uint32_t run = (uint32_t)s_deadRunMs + elapsedMs;
+
+		s_deadRunMs = (uint16_t)((run > 0xFFFFU) ? 0xFFFFU : run);
+	}
+	s_deadRunning = true;
+	s_live.deadRunMs = s_deadRunMs;
+
+	return (s_deadRunMs >= scanInsightDeadWindowMs);
+}
+
+void scanInsightDeadRemember(int32_t freq)
+{
+	scanInsightDeadSkips++;
+
+	if (scanInsightDeadIsRemembered(freq) == false)
+	{
+		s_deadMemory[s_deadMemoryNext] = freq;
+		s_deadMemoryNext = (uint8_t)((s_deadMemoryNext + 1) % SCAN_INSIGHT_DEAD_MEMORY);
+	}
+}
+
+bool scanInsightDeadIsRemembered(int32_t freq)
+{
+	for (int i = 0; i < SCAN_INSIGHT_DEAD_MEMORY; i++)
+	{
+		if (s_deadMemory[i] == freq)
+		{
+			return (freq != 0);
+		}
+	}
+
+	return false;
+}
+
+void scanInsightGetLive(scanInsightLive_t *live)
+{
+	*live = s_live;
+	live->floorUpper = (uint8_t)(s_floorsSeeded ? ((s_floorUpper.q8 >> 8) & 0xFF) : 0);
+	live->floorLower = (uint8_t)(s_floorsSeeded ? ((s_floorLower.q8 >> 8) & 0xFF) : 0);
+}
+
+#endif /* ENABLE_SCAN_INSIGHT */

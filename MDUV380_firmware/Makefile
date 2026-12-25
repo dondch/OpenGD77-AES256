@@ -39,6 +39,12 @@ INCS  = -I. -ICore/Inc \
 #                          the "Scan dwell time" setting, selectable on the radio and via
 #                          CHIRP. Digital scanning is unchanged (it takes the larger of this
 #                          and its own DMR timeslot minimum).
+#   ENABLE_SCAN_INSIGHT    ANALOG VFO scan, from two AT1846S readouts. On a 12.5 kHz step the
+#                          scan tunes every third channel and reads the two beside it off the
+#                          chip's neighbour-channel meters, visiting one only when its meter
+#                          lifts. A strong carrier the scan stopped on that stays unmodulated
+#                          for 1.5 s is skipped for the rest of that scan. Needs the fast
+#                          reject, so ENABLE_FAST_SCAN (or ENABLE_SPECTRUM). In no profile yet.
 #   ENABLE_DUAL_SCREEN     Dual screen (two rows, A and B, each a VFO or a zone channel, like
 #                          the Anytone radios), the row watch, and the Dual Watch options menu
 #                          (home side, speed, stay, channel as side B). Ported from
@@ -91,7 +97,7 @@ INCS  = -I. -ICore/Inc \
 # (all flags: 14,756 B SRAM spare, "full" profile: 15,556 B SRAM / 6,920 B CCM spare), but the
 # dev flags are still meant to be enabled one at a time on top of a feature profile.
 # ---------------------------------------------------------------------------
-FEATURE_FLAGS = ENABLE_SIGNAL_INFO ENABLE_DMR_DATA ENABLE_REMOTE_PROVISION ENABLE_FAST_SCAN ENABLE_DUAL_SCREEN ENABLE_TA2TWC_SCREENS
+FEATURE_FLAGS = ENABLE_SCAN_INSIGHT ENABLE_SIGNAL_INFO ENABLE_DMR_DATA ENABLE_REMOTE_PROVISION ENABLE_FAST_SCAN ENABLE_DUAL_SCREEN ENABLE_TA2TWC_SCREENS
 DEV_FLAGS     = ENABLE_SPECTRUM ENABLE_SCAN_PROFILER ENABLE_KEY_INJECTION ENABLE_GPS_NMEA_LOG \
                 DMR_AES_DIAG_RX DMR_AES_DIAG_PATTERN DMR_AES_DIAG_ENCPAT
 ALL_FLAGS     = $(FEATURE_FLAGS) $(DEV_FLAGS)

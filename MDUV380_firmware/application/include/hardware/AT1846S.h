@@ -66,7 +66,7 @@ void I2C_AT1846_set_register_with_mask(uint8_t reg, uint16_t mask, uint16_t valu
 void AT1846sSetRssiCount(uint8_t count);
 #endif
 
-#if defined(ENABLE_FAST_SCAN) || defined(ENABLE_SPECTRUM) || defined(ENABLE_SIGNAL_INFO)
+#if defined(ENABLE_FAST_SCAN) || defined(ENABLE_SPECTRUM) || defined(ENABLE_SIGNAL_INFO) || defined(ENABLE_SCAN_INSIGHT)
 /* Receive readouts the vendor documents do not mention. Each was found and measured on
  * the bench by varying one property of a test signal at a time (tools/stimhunt.py,
  * tools/adjmeter.py, tools/fsktest.py); the numbers below are those measurements.
