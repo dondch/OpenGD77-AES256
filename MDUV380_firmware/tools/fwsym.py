@@ -37,7 +37,12 @@ import re
 import subprocess
 import sys
 
-_FW_DIR = "~/repo/MDUV380_firmware"
+# The firmware directory this script lives in (tools/..), so the tool works from any checkout.
+# On Windows the commands run inside WSL, which needs the WSL-side path: ~/repo unless FW_DIR says
+# otherwise. FW_DIR overrides either default.
+_FW_DIR = os.environ.get("FW_DIR") or (
+    "~/repo/MDUV380_firmware" if sys.platform == "win32"
+    else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _BUILT_ELF = _FW_DIR + "/build/openuv380-10w.elf"
 # Deliberately NOT under build/: `make clean` is `rm -rf $(BUILD)`, so a stamp kept there
 # is destroyed by the very stock-build-and-clean cycle it exists to survive. (*.elf is
