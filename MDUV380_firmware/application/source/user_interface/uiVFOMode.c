@@ -389,6 +389,23 @@ static uint8_t vfoSweepSubIndex = 0;       // which measurement within the curre
 static uint8_t vfoSweepColumnPeak = 0;     // running max over that column's measurements
 static uint16_t vfoSweepColumnSum = 0;     // and their running sum, for the average
 
+#if defined(ENABLE_SCAN_INSIGHT)
+/* ---- three slots per retune ----
+ *
+ * Both spans above measure every 12.5 kHz (the narrow one at its widest step), which is
+ * the spacing of the AT1846S neighbour meters. There the sweep tunes every third slot and
+ * fills the two beside it from the meters: see the sweepInsight* half of scaninsight.h for
+ * the walk and for how a meter reading becomes a trace level. Every other step, and the
+ * look-aside switched off (CPS 0xBA), runs sweepScanStep() as it was.
+ *
+ * A slot is one measurement position of a pass: the `ordinal` of vfoSweepFreqForOrdinal(). */
+#define VFO_SWEEP_LOOKASIDE
+static sweepInsightPlan_t vfoSweepPlan = { 0, false, false, false };   // for the sample now settling
+static int16_t vfoSweepColumnPeakSlot = -1;   // slot of vfoSweepColumnPeak
+static int16_t vfoSweepPeakSlot = -1;         // slot of vfoSweepPeakLevel
+static int16_t vfoSweepShownPeakSlot = -1;    // latched with vfoSweepShownPeakIndex
+#endif
+
 /* ---- the average detector ----
  *
  * ★ MEASURED, and it is the price of the wide span: peak-detecting N sub-samples per
@@ -3214,6 +3231,182 @@ static uint32_t vfoSweepFreqForSample(int16_t index)
 	return vfoSweepFreqForOrdinal(((int32_t)index * n) + (n / 2));
 }
 
+#if defined(VFO_SWEEP_LOOKASIDE)
+/* The frequency to tune for the measurement at `ordinal`, which with the look-aside is the
+ * middle of the three slots it will fill. Every sweep retune asks here, so the plan in
+ * force always describes the sample the receiver is settling on. */
+static uint32_t vfoSweepPlanFreq(int32_t ordinal)
+{
+	bool able = ((vfoSweepArena != NULL) && (uiDataGlobal.Scan.sweepSampleIndexIncrement == 1));
+
+	vfoSweepPlan = sweepInsightPlan(ordinal, ((int32_t)VFO_SWEEP_NUM_SAMPLES * vfoSweepSubSamples()),
+			(able ? (vfoSweepSubStep() / VFO_SWEEP_PIXELS_PER_STEP) : 0));
+
+	return vfoSweepFreqForOrdinal(vfoSweepPlan.centre);
+}
+
+/* Where the peak of the last pass was measured. A column of the wide span is ten slots,
+ * and a peak a meter supplied is not on the frequency that was tuned, so the slot is kept
+ * with the peak. It is trusted only while it lies inside the peak's column: a peak the
+ * plain path found leaves the slot of an earlier one behind. */
+static uint32_t vfoSweepShownPeakFreq(void)
+{
+	if ((vfoSweepShownPeakSlot >= 0) && ((vfoSweepShownPeakSlot / vfoSweepSubSamples()) == vfoSweepShownPeakIndex))
+	{
+		return vfoSweepFreqForOrdinal(vfoSweepShownPeakSlot);
+	}
+
+	return vfoSweepFreqForSample(vfoSweepShownPeakIndex);
+}
+
+/* One slot into the column in progress, as sweepScanStep() does with a reading of its own.
+ * A column that completes is committed, drawn and added to colLo..colHi. */
+static void vfoSweepLookAsideFeed(const sweepInsightFill_t *fill, int16_t *colLo, int16_t *colHi)
+{
+	int16_t column = uiDataGlobal.Scan.sweepSampleIndex;
+
+	if (fill->level > vfoSweepColumnPeak)
+	{
+		vfoSweepColumnPeak = fill->level;
+		vfoSweepColumnPeakSlot = fill->slot;
+	}
+	vfoSweepColumnSum += fill->level;
+
+	vfoSweepSubIndex++;
+	if (vfoSweepSubIndex < vfoSweepSubSamples())
+	{
+		return;
+	}
+
+	vfoSweepSubIndex = 0;
+	vfoSweepSamples[column] = vfoSweepColumnPeak;
+	vfoSweepAvg[column] = (uint8_t)(vfoSweepColumnSum / vfoSweepSubSamples());
+
+	if (vfoSweepColumnPeak > vfoSweepHold[column])
+	{
+		vfoSweepHold[column] = vfoSweepColumnPeak;
+	}
+
+	vfoSweepDrawSample(column);
+
+	if (vfoSweepColumnPeak > vfoSweepPeakLevel)
+	{
+		vfoSweepPeakLevel = vfoSweepColumnPeak;
+		vfoSweepPeakIndex = column;
+		vfoSweepPeakSlot = vfoSweepColumnPeakSlot;
+	}
+
+	vfoSweepColumnPeak = 0;
+	vfoSweepColumnSum = 0;
+	uiDataGlobal.Scan.sweepSampleIndex = (column + 1);
+
+	if (*colLo < 0)
+	{
+		*colLo = column;
+	}
+	*colHi = column;
+}
+
+/* The sample for the plan in force, after sweepScanStep() has read RSSI. False when the
+ * plan is not a look-aside one, or is not for the slot the pass has reached (a key moved
+ * the trace while the sweep was parked): sweepScanStep() then takes the sample itself. */
+static bool vfoSweepLookAsideStep(void)
+{
+	sweepInsightFill_t fills[3];
+	int32_t position = (((int32_t)uiDataGlobal.Scan.sweepSampleIndex * vfoSweepSubSamples()) + vfoSweepSubIndex);
+	uint8_t upper = 0;
+	uint8_t lower = 0;
+	uint8_t count;
+	bool readOk = false;
+	int16_t colLo = -1;
+	int16_t colHi = -1;
+
+	if ((vfoSweepPlan.lookAside == false) || (position != (vfoSweepPlan.centre - (vfoSweepPlan.lower ? 1 : 0))))
+	{
+		sweepInsightCountPlain();
+		return false;
+	}
+
+	if (vfoSweepPlan.lower || vfoSweepPlan.upper)
+	{
+		taskENTER_CRITICAL();
+		readOk = AT1846sReadNeighbourLevels(&upper, &lower);
+		taskEXIT_CRITICAL();
+	}
+
+	count = sweepInsightFills(&vfoSweepPlan, readOk, radioDevices[RADIO_DEVICE_PRIMARY].trxRxSignal, upper, lower, fills);
+
+	// Retune before drawing, not after: all three readings of the next sample then get the
+	// whole step to settle in, less only this read.
+	uiDataGlobal.Scan.scanSweepCurrentFreq = vfoSweepPlanFreq(position + count);
+	vfoSweepRetuneFast(uiDataGlobal.Scan.scanSweepCurrentFreq);
+
+	for (uint8_t i = 0; (i < count) && (uiDataGlobal.Scan.sweepSampleIndex < VFO_SWEEP_NUM_SAMPLES); i++)
+	{
+		vfoSweepLookAsideFeed(&fills[i], &colLo, &colHi);
+	}
+
+	if (colLo < 0)
+	{
+		return true;
+	}
+
+	{
+		int16_t cursor[2] =
+		{
+			(int16_t)(uiDataGlobal.Scan.sweepSampleIndex % VFO_SWEEP_NUM_SAMPLES),
+			(int16_t)((uiDataGlobal.Scan.sweepSampleIndex + 1) % VFO_SWEEP_NUM_SAMPLES)
+		};
+
+		displayThemeApply(THEME_ITEM_FG_RX_FREQ, THEME_ITEM_BG);
+		displayDrawFastVLine(cursor[0], VFO_SWEEP_TRACE_START_Y, VFO_SWEEP_CURSOR_HEIGHT, true);
+		displayDrawFastVLine(cursor[1], VFO_SWEEP_TRACE_START_Y, VFO_SWEEP_CURSOR_HEIGHT, true);
+		displayThemeResetToDefault();
+
+		if (uiNotificationIsVisible())
+		{
+			displayRender();
+		}
+		else if (vfoSweepPassComplete)
+		{
+			vfoSweepPassComplete = false;
+			vfoSweepDrawPeakMarker();
+#if defined(VFO_SWEEP_WATERFALL)
+			vfoSweepDrawEdgeLabels();
+			displayRenderRows(1, ((8 + VFO_SWEEP_GRAPH_HEIGHT_Y) / 8) + 2);
+#else
+			displayRenderRows(1, ((8 + VFO_SWEEP_GRAPH_HEIGHT_Y) / 8) + 1);
+#endif
+			vfoSweepDirtyLo = vfoSweepDirtyHi = -1;
+		}
+		else
+		{
+			// Three columns and the cursor are five, one more than a strip holds, and a
+			// range past a strip is blitted as full rows at ~8 ms. So the range stops at
+			// a strip: the cursor column left out is inside the next sample's strip, and
+			// one that wrapped to the left edge is painted by the blit at the pass end.
+			for (int i = 0; i < 2; i++)
+			{
+				if ((cursor[i] > colHi) && (cursor[i] < (colLo + VFO_SWEEP_STRIP_COLS)))
+				{
+					colHi = cursor[i];
+				}
+			}
+
+			if ((vfoSweepDirtyLo >= 0) &&
+					((SAFE_MAX(colHi, vfoSweepDirtyHi) - SAFE_MIN(colLo, vfoSweepDirtyLo)) >= VFO_SWEEP_STRIP_COLS))
+			{
+				vfoSweepDirtyFlush();
+			}
+
+			vfoSweepDirtyAdd(colLo, colHi);
+		}
+	}
+
+	return true;
+}
+#endif
+
 /* Re-derive the display scaling from the pass just finished.
  *
  * The floor estimate is the mean of the samples at or below the overall mean. That is a
@@ -3382,7 +3575,11 @@ static void vfoSweepDrawPeakMarker(void)
 			SAFE_MIN((DISPLAY_SIZE_X - 1), (x + 3)), VFO_SWEEP_GRAPH_START_Y,
 			x, (VFO_SWEEP_GRAPH_START_Y + (VFO_SWEEP_LABEL_BAND_H - 2)), true);
 
+#if defined(VFO_SWEEP_LOOKASIDE)
+	f = vfoSweepShownPeakFreq();
+#else
 	f = vfoSweepFreqForSample(vfoSweepShownPeakIndex);
+#endif
 
 	// While parked on the signal, say so. Otherwise a stopped trace looks like a crash.
 	if (vfoSweepListening)
@@ -3732,8 +3929,13 @@ static void vfoSweepUpdateSamples(int offset, bool forceRedraw, int bandwidthRes
 		// Same arithmetic as sweepScanStep(), through the one helper, so the wide span
 		// tunes its first measurement where the next column really starts rather than at
 		// the narrow-span frequency this line used to compute.
+#if defined(VFO_SWEEP_LOOKASIDE)
+		uiDataGlobal.Scan.scanSweepCurrentFreq = vfoSweepPlanFreq(
+				(int32_t)uiDataGlobal.Scan.sweepSampleIndex * vfoSweepSubSamples());
+#else
 		uiDataGlobal.Scan.scanSweepCurrentFreq = vfoSweepFreqForOrdinal(
 				(int32_t)uiDataGlobal.Scan.sweepSampleIndex * vfoSweepSubSamples());
+#endif
 		// Full retune: a scroll, a rescale or the sweep's start may have changed the band,
 		// and this is the one retune per pass the bare sample retunes build on.
 		vfoSweepRetuneFull(uiDataGlobal.Scan.scanSweepCurrentFreq);
@@ -5071,6 +5273,11 @@ static void sweepScanInit(void)
 	vfoSweepScrollPending = false;   // a scroll owed by a previous visit is not owed now
 	vfoSweepDwellPasses = 1;
 	vfoSweepPassesDone = 0;
+#if defined(VFO_SWEEP_LOOKASIDE)
+	sweepInsightStart();
+	vfoSweepPeakSlot = -1;
+	vfoSweepShownPeakSlot = -1;
+#endif
 #endif
 
 	screenOperationMode[nonVolatileSettings.currentVFONumber] = VFO_SCREEN_OPERATION_SWEEP;
@@ -5203,6 +5410,13 @@ static void sweepScanStep(void)
 			radioReadRSSIAndNoise();
 #endif
 
+#if defined(VFO_SWEEP_LOOKASIDE)
+			if (vfoSweepLookAsideStep())
+			{
+				return;
+			}
+#endif
+
 #if defined(ENABLE_FAST_SCAN)
 			// One column may be several measurements (see VFO_SWEEP_WIDE_SUBSAMPLES). Keep
 			// the loudest and only commit the column once the last of them is in: peak
@@ -5224,9 +5438,15 @@ static void sweepScanStep(void)
 			if (vfoSweepSubIndex < vfoSweepSubSamples())
 			{
 				// Not done with this column: retune to the next measurement and come back.
+#if defined(VFO_SWEEP_LOOKASIDE)
+				uiDataGlobal.Scan.scanSweepCurrentFreq = vfoSweepPlanFreq(
+						((int32_t)uiDataGlobal.Scan.sweepSampleIndex * vfoSweepSubSamples())
+								+ vfoSweepSubIndex);
+#else
 				uiDataGlobal.Scan.scanSweepCurrentFreq = vfoSweepFreqForOrdinal(
 						((int32_t)uiDataGlobal.Scan.sweepSampleIndex * vfoSweepSubSamples())
 								+ vfoSweepSubIndex);
+#endif
 
 				vfoSweepRetuneFast(uiDataGlobal.Scan.scanSweepCurrentFreq);
 				return;
@@ -5342,6 +5562,10 @@ static void sweepScanStep(void)
 			vfoSweepPeakLevel = 0;
 			vfoSweepPeakIndex = -1;
 			vfoSweepPassComplete = true;
+#if defined(VFO_SWEEP_LOOKASIDE)
+			vfoSweepShownPeakSlot = vfoSweepPeakSlot;
+			vfoSweepPeakSlot = -1;
+#endif
 
 			// Every pass: the noise ceiling the park and the marker depend on comes from here;
 			// the function leaves the drawing scale alone once the operator has taken it over.
@@ -5371,7 +5595,11 @@ static void sweepScanStep(void)
 			if ((vfoSweepShownPeakIndex >= 0) &&
 					(vfoSweepShownPeakLevel > (VFO_SWEEP_PEAK_BASE + VFO_SWEEP_LISTEN_MARGIN)))
 			{
+#if defined(VFO_SWEEP_LOOKASIDE)
+				vfoSweepListenFreq = vfoSweepShownPeakFreq();
+#else
 				vfoSweepListenFreq = vfoSweepFreqForSample(vfoSweepShownPeakIndex);
+#endif
 				vfoSweepListening = true;
 				ticksTimerStart(&vfoSweepListenTimer, VFO_SWEEP_LISTEN_MIN_MS);
 				ticksTimerStart(&vfoSweepParkLimitTimer, VFO_SWEEP_SCROLL_MAX_PARK_MS);
@@ -5436,9 +5664,15 @@ static void sweepScanStep(void)
 #if defined(ENABLE_FAST_SCAN)
 		// Same arithmetic as the sub-sample retune above, via the one helper, so the
 		// receiver and the peak label can never disagree about where a column is.
+#if defined(VFO_SWEEP_LOOKASIDE)
+		uiDataGlobal.Scan.scanSweepCurrentFreq = vfoSweepPlanFreq(
+				((int32_t)uiDataGlobal.Scan.sweepSampleIndex * vfoSweepSubSamples())
+						+ vfoSweepSubIndex);
+#else
 		uiDataGlobal.Scan.scanSweepCurrentFreq = vfoSweepFreqForOrdinal(
 				((int32_t)uiDataGlobal.Scan.sweepSampleIndex * vfoSweepSubSamples())
 						+ vfoSweepSubIndex);
+#endif
 #else
 		uiDataGlobal.Scan.scanSweepCurrentFreq = currentChannelData->rxFreq +
 				(VFO_SWEEP_SCAN_RANGE_SAMPLE_STEP_TABLE[uiDataGlobal.Scan.sweepStepSizeIndex] *
