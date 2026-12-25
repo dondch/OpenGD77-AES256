@@ -34,6 +34,13 @@
 #include "functions/rxPowerSaving.h"
 #include "functions/spectrum.h"   /* SCANPROF_*: dev-only scan-step profiler, no-ops otherwise */
 #include "functions/scanreject.h" /* the fast reject; compiles to nothing in a stock build */
+#if defined(ENABLE_SCAN_INSIGHT)
+#if !defined(ENABLE_FAST_SCAN) && !defined(ENABLE_SPECTRUM)
+#error "ENABLE_SCAN_INSIGHT samples at the fast reject's decision point: build with ENABLE_FAST_SCAN (or ENABLE_SPECTRUM) as well"
+#endif
+#include "functions/scaninsight.h"
+#include "hardware/AT1846S.h"
+#endif
 #include "functions/featureArena.h" /* the sweep's strip, hold and average buffers */
 #include "user_interface/menuSystem.h"
 #include "user_interface/uiUtilities.h"
@@ -5530,6 +5537,9 @@ static void scanInit(void)
 	uiDataGlobal.Scan.refreshOnEveryStep = ((nonVolatileSettings.vfoScanHigh[nonVolatileSettings.currentVFONumber] - nonVolatileSettings.vfoScanLow[nonVolatileSettings.currentVFONumber]) <= VFO_FREQ_STEP_TABLE[(currentChannelData->VFOflag5 >> 4)]);
 
 	clearNuisance();
+#if defined(ENABLE_SCAN_INSIGHT)
+	scanInsightScanStart();
+#endif
 
 	selectedFreq = VFO_SELECTED_FREQUENCY_INPUT_RX;
 
@@ -5541,12 +5551,61 @@ static void scanInit(void)
 	menuSystemPopAllAndDisplaySpecificRootMenu(UI_VFO_MODE, true);
 }
 
+#if defined(ENABLE_SCAN_INSIGHT)
+/* The look-aside rides on the fast reject's sample, so it is off whenever the reject is.
+ * Only the frequency-scan branch calls this, which is what keeps it out of Dual Watch. */
+static bool scanLookAsideActive(int fStep)
+{
+	return (((scanInsightEnable & SCAN_INSIGHT_NEIGHBOUR) != 0) && (scanRejectTicks != 0) &&
+			(fStep == SCAN_INSIGHT_LOOKASIDE_STEP) && (trxGetMode() == RADIO_MODE_ANALOG));
+}
+
+/* handleUpKey()'s scan step, for a jump of any size. The display handling is the same:
+ * a redraw costs more than a whole fast step, so it is rate limited. */
+static void scanLookAsideRetune(int increment)
+{
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	stepFrequency(increment);
+
+#if defined(ENABLE_FAST_SCAN)
+	if (uiDataGlobal.Scan.refreshOnEveryStep || ticksTimerHasExpired(&vfoScanDisplayTimer))
+	{
+		ticksTimerStart(&vfoScanDisplayTimer, VFO_SCAN_DISPLAY_INTERVAL_MS);
+		uiVFOModeUpdateScreen(0);
+	}
+	else
+	{
+		uiDataGlobal.displayQSOState = QSO_DISPLAY_IDLE;
+	}
+#else
+	uiVFOModeUpdateScreen(0);
+#endif
+}
+
+static bool scanLookAsideSample(bool centreLifted)
+{
+	uint8_t upper = 0;
+	uint8_t lower = 0;
+	bool readOk;
+
+	taskENTER_CRITICAL();
+	readOk = AT1846sReadNeighbourLevels(&upper, &lower);
+	taskEXIT_CRITICAL();
+
+	return scanInsightLookAside(readOk, upper, lower, centreLifted);
+}
+#endif
+
 static void scanning(void)
 {
 	static bool scanPaused = false;
 	static bool voicePromptsAnnounced = true;
 #if defined(ENABLE_FAST_SCAN) || defined(ENABLE_SPECTRUM)
 	static bool rejectDone = false;
+#endif
+#if defined(ENABLE_SCAN_INSIGHT)
+	static bool lookAsideCentre = false; // this tune is a centre whose neighbours get read
+	static bool lookAsideSkip = false;   // ...and a frequency the scan must not stop on
 #endif
 
 	if (!rxPowerSavingIsRxOn())
@@ -5585,6 +5644,22 @@ static void scanning(void)
 		rejectDone = true;
 		trxReadRSSIAndNoise(true);
 
+#if defined(ENABLE_SCAN_INSIGHT)
+		/* The neighbour meters are read here and nowhere else, straight after the RSSI
+		 * read. Like RSSI they are still settling this early, and like RSSI that does not
+		 * matter: every centre is read at the same point after its own retune, so each
+		 * meter's floor is the floor at that point on the settle curve. */
+		if (lookAsideCentre)
+		{
+			bool centreLifted = ((scanRejectStep(currentRadioDevice->trxRxSignal) == false) && (lookAsideSkip == false));
+
+			if (scanLookAsideSample(centreLifted) == false)
+			{
+				uiDataGlobal.Scan.timer.timeout = 0;
+			}
+		}
+		else
+#endif
 		if (scanRejectStep(currentRadioDevice->trxRxSignal))
 		{
 			/* Fall straight through to the step boundary below, this same tick. */
@@ -5594,7 +5669,11 @@ static void scanning(void)
 #endif
 
 	//After initial settling time
-	if((uiDataGlobal.Scan.state == SCAN_STATE_SCANNING) && (uiDataGlobal.Scan.timer.timeout > SCAN_SKIP_CHANNEL_INTERVAL) && (uiDataGlobal.Scan.timer.timeout < (uiDataGlobal.Scan.dwellTime - SCAN_SETTLING_INTERVAL_ACTIVE)))
+	if((uiDataGlobal.Scan.state == SCAN_STATE_SCANNING) && (uiDataGlobal.Scan.timer.timeout > SCAN_SKIP_CHANNEL_INTERVAL) && (uiDataGlobal.Scan.timer.timeout < (uiDataGlobal.Scan.dwellTime - SCAN_SETTLING_INTERVAL_ACTIVE))
+#if defined(ENABLE_SCAN_INSIGHT)
+			&& (lookAsideSkip == false)
+#endif
+			)
 	{
 		// Test for presence of RF Carrier.
 
@@ -5764,6 +5843,10 @@ static void scanning(void)
 		rejectDone = false;
 		scanRejectCountStep();
 #endif
+#if defined(ENABLE_SCAN_INSIGHT)
+		lookAsideCentre = false;
+		lookAsideSkip = false;
+#endif
 
 		// We are in Dual Watch scanning mode
 		if (screenOperationMode[nonVolatileSettings.currentVFONumber] == VFO_SCREEN_OPERATION_DUAL_SCAN)
@@ -5843,6 +5926,28 @@ static void scanning(void)
 			uiEvent_t tmpEvent = { .buttons = 0, .keys = NO_KEYCODE, .rotary = 0, .function = 0, .events = NO_EVENT, .hasEvent = 0, .time = 0 };
 			int fStep = VFO_FREQ_STEP_TABLE[(currentChannelData->VFOflag5 >> 4)];
 
+#if defined(ENABLE_SCAN_INSIGHT)
+			if (scanLookAsideActive(fStep))
+			{
+				const scanInsightRange_t range =
+				{
+					.low = (int32_t)nonVolatileSettings.vfoScanLow[nonVolatileSettings.currentVFONumber],
+					.high = (int32_t)nonVolatileSettings.vfoScanHigh[nonVolatileSettings.currentVFONumber],
+					.step = fStep,
+					.direction = uiDataGlobal.Scan.direction
+				};
+				int32_t nextFreq = 0;
+				scanInsightVisit_t visit = scanInsightNext((int32_t)currentChannelData->rxFreq, &range, &nextFreq);
+
+				scanLookAsideRetune(nextFreq - (int32_t)currentChannelData->rxFreq);
+
+				lookAsideCentre = (visit == SCAN_INSIGHT_VISIT_CENTRE);
+				/* A neighbour is visited because its meter lifted. That is all the fast
+				 * reject could say about it too, so the visit keeps its whole dwell. */
+				rejectDone = (lookAsideCentre == false);
+			}
+			else
+#endif
 			if (uiDataGlobal.Scan.direction == 1)
 			{
 				if(currentChannelData->rxFreq + fStep <= nonVolatileSettings.vfoScanHigh[nonVolatileSettings.currentVFONumber])
@@ -5906,6 +6011,18 @@ static void scanning(void)
 					}
 				}
 			}
+
+#if defined(ENABLE_SCAN_INSIGHT)
+			/* A skipped frequency that is a look-aside centre still has two neighbours
+			 * to read, at the same point after the retune as on any other centre. So the
+			 * step runs as far as that sample and ends there, and lookAsideSkip keeps the
+			 * stop rule off it until then. */
+			if (lookAsideCentre && (uiDataGlobal.Scan.timer.timeout == SCAN_SKIP_CHANNEL_INTERVAL))
+			{
+				lookAsideSkip = true;
+				uiDataGlobal.Scan.timer.timeout = uiDataGlobal.Scan.dwellTime;
+			}
+#endif
 		}
 
 		SCANPROF_END(SCANPROF_STEP_TOTAL, tStepTotal);
