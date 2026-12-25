@@ -11,7 +11,10 @@
 #define OWED_UPPER  0x01U
 #define OWED_LOWER  0x02U
 
-uint8_t  scanInsightEnable = (SCAN_INSIGHT_NEIGHBOUR | SCAN_INSIGHT_DEAD_CARRIER);
+/* The dead-carrier skip starts off: it is calibrated on one radio and one band against
+ * test signals, has never been run against speech, and skips a carrier that carries only
+ * a sub-audible tone. Switch it on with CPS 0xB9. */
+uint8_t  scanInsightEnable = SCAN_INSIGHT_NEIGHBOUR;
 uint8_t  scanInsightNeighbourMargin = SCAN_INSIGHT_DEFAULT_NEIGHBOUR_MARGIN;
 uint16_t scanInsightDeadWindowMs = SCAN_INSIGHT_DEFAULT_DEAD_WINDOW_MS;
 uint8_t  scanInsightDeadMeanLimit = SCAN_INSIGHT_DEFAULT_DEAD_MEAN_LIMIT;
@@ -23,10 +26,12 @@ uint16_t scanInsightDeadExpirySeconds = SCAN_INSIGHT_DEFAULT_DEAD_EXPIRY_SECONDS
  * register shows on noise, which leaves no room to tell modulation from its absence. */
 scanInsightBaselinePoint_t scanInsightBaseline[SCAN_INSIGHT_BASELINE_POINTS] =
 {
-	{ 0x3F, 0xA2 },
-	{ 0x45, 0x98 },
+	{ 0x41, 0x9F },
+	{ 0x43, 0x9C },
+	{ 0x45, 0x96 },
+	{ 0x4A, 0x8C },
 };
-uint8_t  scanInsightBaselineCount = 2;
+uint8_t  scanInsightBaselineCount = 4;
 
 uint32_t scanInsightStepsTotal = 0;
 uint32_t scanInsightStepsKeptCentre = 0;

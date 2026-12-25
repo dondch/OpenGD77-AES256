@@ -452,8 +452,33 @@ static void testExpiredDeadCarrierIsVisitedAgain(void)
     check(v == SCAN_INSIGHT_VISIT_UPPER && at == CH(6), "120 s after channel 6 was called dead, a lift on it earns a visit again");
 }
 
+/* The decision logic is tested against a fixed two-point table and a peak limit of 13, so
+ * that recalibrating the shipped defaults does not move the expected values. */
+static void useTestCalibration(void)
+{
+    scanInsightBaseline[0] = (scanInsightBaselinePoint_t){ 0x3F, 0xA2 };
+    scanInsightBaseline[1] = (scanInsightBaselinePoint_t){ 0x45, 0x98 };
+    scanInsightBaselineCount = 2;
+    scanInsightDeadPeakLimit = 13;
+}
+
+static void testShippedCalibration(void)
+{
+    uint8_t baseline = 0;
+
+    check(SCAN_INSIGHT_DEFAULT_DEAD_PEAK_LIMIT == 127, "shipped: the peak test is off");
+    check((scanInsightEnable & SCAN_INSIGHT_DEAD_CARRIER) == 0, "shipped: the dead-carrier skip starts off");
+    check((scanInsightEnable & SCAN_INSIGHT_NEIGHBOUR) != 0, "shipped: the neighbour look-aside starts on");
+    check(scanInsightBaselineFor(0x40, &baseline) == false, "shipped table: RSSI 0x40 is below it, not judged");
+    check(scanInsightBaselineFor(0x43, &baseline) && (baseline == 0x9C), "shipped table: 0x9C at RSSI 0x43");
+    check(scanInsightBaselineFor(0x4A, &baseline) && (baseline == 0x8C), "shipped table: 0x8C at RSSI 0x4A");
+    check(scanInsightBaselineFor(0x4B, &baseline) == false, "shipped table: RSSI 0x4B is above it, not judged");
+}
+
 int main(void)
 {
+    testShippedCalibration();
+    useTestCalibration();
     testScanStartSeedsThenWalks();
     testNoLiftJumpsThree();
     testUpperLiftDivertsUp();

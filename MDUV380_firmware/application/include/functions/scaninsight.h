@@ -53,7 +53,21 @@
  * and the mean lift is at or under the mean limit. */
 #define SCAN_INSIGHT_DEFAULT_DEAD_WINDOW_MS   2000
 #define SCAN_INSIGHT_DEFAULT_DEAD_MEAN_LIMIT  7
-#define SCAN_INSIGHT_DEFAULT_DEAD_PEAK_LIMIT  13
+/* 127 switches the peak test off, which is the calibrated default: with the scan held an
+ * unmodulated carrier throws samples at +14..+24 in most windows, so any usable peak limit
+ * blocks the skip, while the window MEAN separates cleanly. MEASURED 2026-12-25, scan held,
+ * 2 s windows, at RSSI 0x41..0x48:
+ *
+ *   unmodulated                        mean -3 .. +5
+ *   100 Hz sub-tone only, 0.6 kHz      mean +1 .. +4   (reads as dead)
+ *   FM 1 kHz tone, 1 kHz deviation     mean +8 .. +16
+ *   FM 1 kHz tone, 2.5 kHz deviation   mean +16 .. +25
+ *
+ * The baseline table was measured the same day with the receiver parked (RSSI register ->
+ * unmodulated reading): 3B B2, 3D AB, 3F A1, 43 9C, 45 96, 48 91, 4A 8C. Below 0x41 a
+ * 1 kHz deviation lifts the reading by less than the mean limit, so the table starts
+ * there; above 0x4A it is unmeasured. */
+#define SCAN_INSIGHT_DEFAULT_DEAD_PEAK_LIMIT  127
 
 /* A station that sat silent for one window (a repeater tail, a long pause) looks dead
  * too, so a remembered frequency is forgotten after this long. 0 = keep it until the
