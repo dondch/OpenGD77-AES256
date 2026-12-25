@@ -763,6 +763,28 @@ static void testWrongKeyIsDropped(void)
     check(dmrSmsCount(0) == 0 && notifications == 0, "encrypted SMS under an unknown key is dropped");
 }
 
+/* A wrong key that happens to decrypt block 0 to "IPv4, UDP" (1 in 4096) used to be accepted and
+ * its garbage filed as a message; the receiver tries every loaded key, so that is 15 tries a
+ * PDU. The UDP length has to agree with the IP length as well. */
+static void testPlaintextNeedsConsistentUdpLength(void)
+{
+    uint8_t pdu[48]; char out[32];
+    memset(pdu, 0, sizeof(pdu));
+    pdu[0] = 0x45; pdu[2] = 0; pdu[3] = 42; pdu[9] = 0x11;   /* IPv4, 42 bytes, UDP */
+    pdu[24] = 0; pdu[25] = 22;                                /* UDP length = 42 - 20 */
+    pdu[38] = 'O'; pdu[40] = 'K';
+    check(dmr_sms_text_from_plaintext(pdu, sizeof(pdu), out, sizeof(out)) == 2 && !strcmp(out, "OK"),
+          "a PDU whose UDP length agrees with its IP length is read");
+    check(dmr_sms_text_from_plaintext(pdu, 40, out, sizeof(out)) == 1,
+          "and still is when the tail was lost: the lengths come from the headers");
+    pdu[25] = 23;
+    check(dmr_sms_text_from_plaintext(pdu, sizeof(pdu), out, sizeof(out)) == -1,
+          "a UDP length that disagrees with the IP length is not an SMS");
+    pdu[25] = 22; pdu[0] = 0x46;
+    check(dmr_sms_text_from_plaintext(pdu, sizeof(pdu), out, sizeof(out)) == -1,
+          "nor is an IP header that is not 20 bytes");
+}
+
 int main(void)
 {
     testUnconfirmedGroupEncryptedRoundTrip();
@@ -785,6 +807,7 @@ int main(void)
     testEncHeaderWithGroupBit();
     testLostEncHeaderStillDecrypts();
     testWrongKeyIsDropped();
+    testPlaintextNeedsConsistentUdpLength();
     printf("%s\n", fails ? "FAILED" : "ALL PASS");
     return fails ? 1 : 0;
 }
