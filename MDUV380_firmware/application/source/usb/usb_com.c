@@ -1894,6 +1894,56 @@ static void cpsHandleCommand(void)
 				replyLength = 55;
 			}
 			return;   /* NOT break -- see above */
+		case 0xBA: // DEV: the sweep's three slots per retune (see scaninsight.h). Not persisted.
+			//   [2]=action: 0 = read, 1 = set. Set: [3]=enable (0/1). It also zeroes the
+			//   counters and makes the sweep relearn its floors, so a run measures one
+			//   setting. The sweep picks the change up at its next retune.
+			//   Reply, 22 bytes:
+			//     [0]=cmd [1]=0xBA [2]=layout version (1: this one) [3]=enable
+			//     [4]=upper meter floor [5]=lower meter floor [6]=centre RSSI floor
+			//       (0 = not learned yet)
+			//     [7]=last upper reading [8]=last lower reading [9]=last centre RSSI
+			//     [10..13]=sweep samples taken (retunes) [14..17]=slots filled from RSSI
+			//     [18..21]=slots filled from a meter, all BE, since the sweep was entered
+			//       or the last set.
+			{
+				sweepInsightLive_t live;
+				uint32_t counters[3];
+
+				if (com_requestbuffer[2] == 1)
+				{
+					sweepInsightEnable = (com_requestbuffer[3] & 0x01);
+					sweepInsightStart();
+				}
+
+				sweepInsightGetLive(&live);
+
+				usbComSendBuf[0] = com_requestbuffer[0];
+				usbComSendBuf[1] = 0xBA;
+				usbComSendBuf[2] = 1;
+				usbComSendBuf[3] = sweepInsightEnable;
+				usbComSendBuf[4] = live.floorUpper;
+				usbComSendBuf[5] = live.floorLower;
+				usbComSendBuf[6] = live.floorRssi;
+				usbComSendBuf[7] = live.lastUpper;
+				usbComSendBuf[8] = live.lastLower;
+				usbComSendBuf[9] = live.lastRssi;
+
+				counters[0] = sweepInsightRetunes;
+				counters[1] = sweepInsightSlotsCentre;
+				counters[2] = sweepInsightSlotsNeighbour;
+				for (int i = 0; i < 3; i++)
+				{
+					usbComSendBuf[10 + (i * 4)] = (uint8_t)((counters[i] >> 24) & 0xFF);
+					usbComSendBuf[11 + (i * 4)] = (uint8_t)((counters[i] >> 16) & 0xFF);
+					usbComSendBuf[12 + (i * 4)] = (uint8_t)((counters[i] >> 8) & 0xFF);
+					usbComSendBuf[13 + (i * 4)] = (uint8_t)(counters[i] & 0xFF);
+				}
+
+				hasToReply = true;
+				replyLength = 22;
+			}
+			return;   /* NOT break -- see above */
 #endif
 #ifdef ENABLE_KEY_INJECTION
 		case 0x98: // DEV: write the settings (and VFOs) to flash now. On this platform the
