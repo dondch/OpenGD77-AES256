@@ -522,6 +522,11 @@ int dmr_sms_text_from_plaintext(const uint8_t *pdu, int pdu_len, char *out, int 
     if (pdu_len < 32 || out_max <= 0) return -1;
     if ((pdu[0] >> 4) != 4 || pdu[9] != 0x11) return -1;   /* not IPv4/UDP */
     iptot = ((int)pdu[2] << 8) | pdu[3];                   /* IP packet length */
+    /* The UDP length must agree with the IP length (20-byte IP header, as every sender of this
+     * format uses). Version nibble + protocol alone pass 1 wrong-key decrypt in 4096, and the
+     * receiver tries every loaded key; this check is taken from the header fields, before any
+     * clamp, so a PDU truncated on a weak signal still passes. */
+    if ((pdu[0] & 0x0F) != 5 || iptot < 38 || ((((int)pdu[24] << 8) | pdu[25]) != (iptot - 20))) return -1;
     if (iptot > pdu_len) { iptot = pdu_len; }
     tend = iptot;                                          /* text runs [38, IP packet end) */
     for (i = 38; i + 1 < tend && n < out_max - 1; i += 2) {
