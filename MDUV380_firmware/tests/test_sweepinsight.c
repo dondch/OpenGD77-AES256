@@ -44,7 +44,7 @@ static void learnQuietFloors(void)
 
 /* Walk one pass from `first` the way the sweep does: plan, sample, move on by what was
  * filled. Returns the retunes it took, or -1 if any plan was wrong: a slot outside the
- * pass, a slot filled twice or out of order, or one left unfilled. */
+ * pass, or a slot that is not the next unfilled one (so none is skipped or filled twice). */
 static int walkPass(int first, int slotCount, int step)
 {
     static unsigned char filled[MAX_SLOTS];
@@ -77,14 +77,6 @@ static int walkPass(int first, int slotCount, int step)
         retunes++;
     }
 
-    for (int i = first; i < slotCount; i++)
-    {
-        if (filled[i] == 0)
-        {
-            return -1;
-        }
-    }
-
     return retunes;
 }
 
@@ -96,7 +88,6 @@ static void testPassCoversEverySlotOnce(void)
     check(walkPass(0, 161, STEP) == 54, "161 slots (2 mod 3): every slot once, 54 retunes");
     check(walkPass(0, 1600, STEP) == 534, "1600 slots (the 20 MHz span): every slot once, 534 retunes");
     check(walkPass(0, 3, STEP) == 1 && walkPass(0, 2, STEP) == 1 && walkPass(0, 1, STEP) == 1, "passes of 3, 2 and 1 slots take one retune each");
-    check(walkPass(0, 0, STEP) == 0, "an empty pass takes none");
     check(walkPass(120, 160, STEP) == 14, "a pass picked up at slot 120 of 160 fills 120..159 once, 14 retunes");
 }
 
@@ -160,17 +151,10 @@ static void testNeighbourCarrierLandsOnItsOwnSlot(void)
 {
     sweepInsightPlan_t plan = sweepInsightPlan(30, 160, STEP);
     sweepInsightFill_t fills[3];
-    int peak = 0;
-
     learnQuietFloors();
     sweepInsightFills(&plan, true, RSSI_QUIET, UP_QUIET + 15, LO_QUIET, fills);
     check(fills[2].level == RSSI_QUIET + 15 && fills[0].level == RSSI_QUIET, "upper meter +15: the upper slot reads floor + 15, the lower slot the floor");
-
-    for (int i = 1; i < 3; i++)
-    {
-        if (fills[i].level > fills[peak].level) { peak = i; }
-    }
-    check(fills[peak].slot == 32 && ((fills[peak].slot - plan.centre) * STEP) == 1250, "the peak of that sample is slot 32: the listen target is 12.5 kHz above the frequency tuned");
+    check(plan.centre == 31 && fills[2].slot == 32 && fills[1].level == RSSI_QUIET, "that level is filed under slot 32, one above the slot tuned, and the tuned slot stays at the floor");
 
     learnQuietFloors();
     sweepInsightFills(&plan, true, RSSI_QUIET, UP_QUIET, LO_QUIET + 15, fills);

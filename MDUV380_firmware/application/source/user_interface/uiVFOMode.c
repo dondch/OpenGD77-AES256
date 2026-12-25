@@ -402,6 +402,7 @@ static uint16_t vfoSweepColumnSum = 0;     // and their running sum, for the ave
 #define VFO_SWEEP_LOOKASIDE
 static sweepInsightPlan_t vfoSweepPlan = { 0, false, false, false };   // for the sample now settling
 static int16_t vfoSweepColumnPeakSlot = -1;   // slot of vfoSweepColumnPeak
+static uint8_t vfoSweepColumnFed = 0;         // measurements of the column in progress that came through the look-aside
 static int16_t vfoSweepPeakSlot = -1;         // slot of vfoSweepPeakLevel
 static int16_t vfoSweepShownPeakSlot = -1;    // latched with vfoSweepShownPeakIndex
 #endif
@@ -3235,12 +3236,17 @@ static uint32_t vfoSweepFreqForSample(int16_t index)
 /* The frequency to tune for the measurement at `ordinal`, which with the look-aside is the
  * middle of the three slots it will fill. Every sweep retune asks here, so the plan in
  * force always describes the sample the receiver is settling on. */
-static uint32_t vfoSweepPlanFreq(int32_t ordinal)
+static sweepInsightPlan_t vfoSweepPlanFor(int32_t ordinal)
 {
 	bool able = ((vfoSweepArena != NULL) && (uiDataGlobal.Scan.sweepSampleIndexIncrement == 1));
 
-	vfoSweepPlan = sweepInsightPlan(ordinal, ((int32_t)VFO_SWEEP_NUM_SAMPLES * vfoSweepSubSamples()),
+	return sweepInsightPlan(ordinal, ((int32_t)VFO_SWEEP_NUM_SAMPLES * vfoSweepSubSamples()),
 			(able ? (vfoSweepSubStep() / VFO_SWEEP_PIXELS_PER_STEP) : 0));
+}
+
+static uint32_t vfoSweepPlanFreq(int32_t ordinal)
+{
+	vfoSweepPlan = vfoSweepPlanFor(ordinal);
 
 	return vfoSweepFreqForOrdinal(vfoSweepPlan.centre);
 }
@@ -3264,6 +3270,12 @@ static uint32_t vfoSweepShownPeakFreq(void)
 static void vfoSweepLookAsideFeed(const sweepInsightFill_t *fill, int16_t *colLo, int16_t *colHi)
 {
 	int16_t column = uiDataGlobal.Scan.sweepSampleIndex;
+
+	if (vfoSweepSubIndex == 0)
+	{
+		vfoSweepColumnFed = 0;
+	}
+	vfoSweepColumnFed++;
 
 	if (fill->level > vfoSweepColumnPeak)
 	{
@@ -3293,7 +3305,9 @@ static void vfoSweepLookAsideFeed(const sweepInsightFill_t *fill, int16_t *colLo
 	{
 		vfoSweepPeakLevel = vfoSweepColumnPeak;
 		vfoSweepPeakIndex = column;
-		vfoSweepPeakSlot = vfoSweepColumnPeakSlot;
+		// The plain path raises the column peak without naming a slot, so the slot is
+		// only known for a column this path fed from its first measurement to its last.
+		vfoSweepPeakSlot = ((vfoSweepColumnFed == vfoSweepSubSamples()) ? vfoSweepColumnPeakSlot : -1);
 	}
 
 	vfoSweepColumnPeak = 0;
@@ -3308,8 +3322,8 @@ static void vfoSweepLookAsideFeed(const sweepInsightFill_t *fill, int16_t *colLo
 }
 
 /* The sample for the plan in force, after sweepScanStep() has read RSSI. False when the
- * plan is not a look-aside one, or is not for the slot the pass has reached (a key moved
- * the trace while the sweep was parked): sweepScanStep() then takes the sample itself. */
+ * plan is not a look-aside one, or is not the plan this slot, span and step would get now
+ * (the step or the span changed under it): sweepScanStep() then takes the sample itself. */
 static bool vfoSweepLookAsideStep(void)
 {
 	sweepInsightFill_t fills[3];
@@ -3321,7 +3335,10 @@ static bool vfoSweepLookAsideStep(void)
 	int16_t colLo = -1;
 	int16_t colHi = -1;
 
-	if ((vfoSweepPlan.lookAside == false) || (position != (vfoSweepPlan.centre - (vfoSweepPlan.lower ? 1 : 0))))
+	sweepInsightPlan_t now = vfoSweepPlanFor(position);
+
+	if ((vfoSweepPlan.lookAside == false) || (now.lookAside == false) || (now.centre != vfoSweepPlan.centre) ||
+			(now.lower != vfoSweepPlan.lower) || (now.upper != vfoSweepPlan.upper))
 	{
 		sweepInsightCountPlain();
 		return false;
@@ -3945,6 +3962,14 @@ static void vfoSweepUpdateSamples(int offset, bool forceRedraw, int bandwidthRes
 #endif
 		ticksTimerStart(&uiDataGlobal.Scan.timer, VFO_SWEEP_STEP_TIME_ACTIVE);
 	}
+#if defined(VFO_SWEEP_LOOKASIDE)
+	else
+	{
+		// Parked: the trace may have moved and nothing was retuned for it, so the plan in
+		// force no longer describes where the receiver is.
+		vfoSweepPlan.lookAside = false;
+	}
+#endif
 }
 
 static void setSweepIncDecSetting(sweepSetting_t type, bool increment)
@@ -5091,6 +5116,9 @@ void uiVFOModeSweepSetModes(bool wide, bool autoScroll, uint8_t stepIndex, bool 
 	}
 
 	vfoSweepAutoScroll = autoScroll;
+#if defined(VFO_SWEEP_LOOKASIDE)
+	vfoSweepPlan.lookAside = false;   // the span or the step may have changed with no retune
+#endif
 
 	if (persist)
 	{
